@@ -17,7 +17,7 @@ export interface PyBinding {
   built?: string;
 }
 
-const PATTERNS = new Set(['pattern_list', 'tuple_pattern', 'list_pattern', 'tuple', 'list', 'list_splat_pattern', 'as_pattern_target', 'parenthesized_expression']);
+const PATTERNS = new Set(['pattern_list', 'tuple_pattern', 'list_pattern', 'tuple', 'list', 'list_splat_pattern', 'dictionary_splat_pattern', 'as_pattern_target', 'parenthesized_expression']);
 const PARAMETERS = new Set(['default_parameter', 'typed_parameter', 'typed_default_parameter', 'list_splat_pattern', 'dictionary_splat_pattern']);
 
 /** Identifiers a write target binds: `a`, `a, b`, `(a, [b, *c])`. Attributes and subscripts bind no name. */
@@ -32,7 +32,8 @@ function parameterNames(params: Node | null): string[] {
   return (params?.namedChildren ?? []).flatMap((p) => {
     if (!p) return [];
     if (p.type === 'identifier') return [p.text];
-    if (PARAMETERS.has(p.type)) return targets(p.childForFieldName('name') ?? p.namedChildren.find((c) => c?.type === 'identifier'));
+    // A typed splat (`*f: int`, `**f: int`) has no `name` field: the pattern is its first child.
+    if (PARAMETERS.has(p.type)) return targets(p.childForFieldName('name') ?? p.namedChildren[0]);
     return [];
   });
 }
@@ -84,9 +85,10 @@ function walk(w: Walker, node: Node, at: Scope): void {
   const bind = binder(w, at);
   for (const child of node.namedChildren) {
     if (!child) continue;
-    const inner = child.type === 'decorated_definition' ? child.childForFieldName('definition') : child;
+    const decorated = child.type === 'decorated_definition' ? child : undefined;
+    const inner = decorated ? decorated.childForFieldName('definition') : child;
     if (inner?.type === 'function_definition' || inner?.type === 'class_definition') {
-      enterDefinition(w, inner, bind, at);
+      enterDefinition(w, inner, bind, at, decorated);
       continue;
     }
     const imported = w.imports.get(child.id);
@@ -100,17 +102,48 @@ function walk(w: Walker, node: Node, at: Scope): void {
     if (child.type === 'lambda') for (const p of parameterNames(child.childForFieldName('parameters'))) bind(p, 'other');
     if (child.type === 'case_pattern') for (const name of identifiers(child)) bind(name, 'other');
     bindWrites(w, child, bind);
+    bindTypeAlias(child, at, bind);
     walk(w, child, at);
   }
 }
 
-/** A `def` or `class` binds its name here; its parameters and body bind in its own scope. */
-function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope): void {
+/** `type X = …` binds a value only in a function scope: at module level the alias is no export and stays so (G8). */
+function bindTypeAlias(node: Node, at: Scope, bind: Bind): void {
+  if (node.type !== 'type_alias_statement' || !at.isFunction) return;
+  const [alias] = identifiers(node.childForFieldName('left')!);
+  if (alias) bind(alias, 'other');
+}
+
+/** The parts of a def evaluated where it is written: its parameters (with defaults and annotations) and its return type. */
+function signature(def: Node): Node[] {
+  const parts: Node[] = [];
+  const parameters = def.childForFieldName('parameters');
+  if (parameters) parts.push(parameters);
+  const returns = def.childForFieldName('return_type');
+  if (returns) parts.push(returns);
+  return parts;
+}
+
+/**
+ * A `def` or `class` binds its name here; its parameters and body bind in its own scope. Its decorators, signature and
+ * (for a class) superclass arguments run in the enclosing scope: a walrus there binds there, as CPython does, and a
+ * lambda there binds its parameters there too (a loss only). A def's PEP 695 type parameters bind in its own scope.
+ */
+function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?: Node): void {
   const name = def.childForFieldName('name')?.text;
   if (name) bind(name, 'def');
   const own = w.scopeOf(def);
   const fn = def.type === 'function_definition';
-  if (fn) for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
+  if (fn) {
+    for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
+    for (const part of signature(def)) walk(w, part, at);
+    const typeParameters = def.childForFieldName('type_parameters');
+    if (typeParameters) for (const p of identifiers(typeParameters)) w.out.push({ scope: own, name: p, kind: 'other' });
+  } else {
+    const superclasses = def.childForFieldName('superclasses');
+    if (superclasses) walk(w, superclasses, at);
+  }
+  for (const part of decorated?.namedChildren ?? []) if (part && part.id !== def.id) walk(w, part, at);
   const body = def.childForFieldName('body');
   if (!body) return;
   const outer = at.isFunction ? [at.scope, ...at.outer] : at.outer;

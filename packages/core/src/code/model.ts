@@ -78,6 +78,12 @@ export const callRefSchema = z.object({
   receiverPath: z.array(z.string().min(1)).min(2).optional(),
   to: z.string().min(1).optional(),
   evidence: z.enum(['resolved', 'name-only']),
+  /**
+   * The callee's name, or for `ns.f()` its receiver, is bound in a function enclosing the call (a parameter, a local, a
+   * catch binding, a class or enum…); linking draws no arrow. Conservative: a nested function's name or a later write
+   * to the name counts too.
+   */
+  shadowed: z.literal(true).optional(),
   range: codeRangeSchema,
 });
 export type CallRef = z.infer<typeof callRefSchema>;

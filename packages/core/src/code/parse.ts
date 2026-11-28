@@ -40,6 +40,11 @@ export interface ParsedFile {
   matches?: PatternMatch[];
   /** By set id, the sets that hit their time or match limit on this file, whose `matches` may miss some. */
   patternLimits?: Record<string, PatternLimit>;
+  /**
+   * The file threw while parsing, or while its imports or calls were linked, and was contained: a parse failure leaves
+   * it listed with an empty body, a link failure keeps its symbols and name-only calls. `message` is the error's text.
+   */
+  failed?: { stage: 'parse' | 'link'; message: string };
 }
 
 export interface ParseOptions {
@@ -227,6 +232,38 @@ function unlinked(imp: Import): Import {
   return copy;
 }
 
+/** A thrown error's text, for a failed entry's `message`. */
+export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * The entry a file gets when its parse threw: it stays listed with its info and an empty body, so the rest of the
+ * repo survives. Undefined for a path in no language the code layer reads.
+ */
+export function failedParse(path: string, text: string, error: unknown): ParsedFile | undefined {
+  const lang = langOf(path);
+  if (!lang) return undefined;
+  return {
+    file: { path, lang, hash: createHash('sha256').update(text).digest('hex') },
+    symbols: [],
+    parseErrors: [],
+    kept: [],
+    imports: [],
+    exports: { names: [], complete: false },
+    calls: [],
+    entities: [],
+    refs: [],
+    failed: { stage: 'parse', message: errorMessage(error) },
+  };
+}
+
+/** `parsed` without a failure an earlier link pass left; a parse failure stays, since only a re-parse can clear it. */
+export function withoutLinkFailure(parsed: ParsedFile): ParsedFile {
+  if (parsed.failed?.stage !== 'link') return parsed;
+  const copy = { ...parsed };
+  delete copy.failed;
+  return copy;
+}
+
 /**
  * Parses one file in isolation. `path` is repo-relative with `/`; `lastGood` is the file's previous parse, whose
  * symbols, entities, imports, exports, references and pattern matches stand in for what a syntax error hides.
@@ -237,7 +274,7 @@ export async function parseCode(path: string, text: string, lastGood?: LastGood,
   const file: FileInfo = { path, lang, hash: createHash('sha256').update(text).digest('hex') };
   const grammar = grammarOf(path);
   if (!grammar) return parseEntities(file, entityGrammarOf(path)!, text, lastGood, opts);
-  const { parser, tags, imports: query } = await loadGrammar(grammar);
+  const { parser, tags, imports: query, locals } = await loadGrammar(grammar);
   const tree = parser.parse(text);
   if (!tree) throw new Error(`tree-sitter returned no tree for ${path}`);
   try {
@@ -253,7 +290,7 @@ export async function parseCode(path: string, text: string, lastGood?: LastGood,
       parseErrors: extracted.errors,
       imports: keepLastGoodImports(stated.imports, stated.hidden, extracted.errors, previous, text).map(unlinked),
       exports: keepLastGoodExports(stated.exports, extracted.errors, previous, text),
-      calls: extractCalls(tree, tags, good, errors, python ? 'python' : undefined),
+      calls: extractCalls(tree, tags, good, errors, python ? 'python' : undefined, locals),
       entities: [],
       refs: [],
       ...(python && { bindings: python.bindings }),

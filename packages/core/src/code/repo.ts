@@ -4,7 +4,7 @@ import picomatch from 'picomatch';
 import { readRegularFile } from '../read-regular.js';
 import { git } from '../rules/git-run.js';
 import { langOf } from './languages.js';
-import { parseCode, type ParsedFile } from './parse.js';
+import { failedParse, parseCode, type ParsedFile } from './parse.js';
 import type { PatternSets } from './patterns.js';
 import { linkCode } from './resolve/link.js';
 import { createResolver } from './resolve/resolver.js';
@@ -64,12 +64,25 @@ export async function parseRepo(root: string, opts: { ignore?: readonly string[]
   return linkCode(await parseFiles(root, paths, opts.patterns), createResolver(paths, (path) => readCodeFile(root, path)));
 }
 
-/** Each readable file of `paths` parsed on its own, unlinked, in order. */
+/**
+ * `parseCode` with containment (COD-59): a throw becomes a failed entry, so one bad file cannot take the repo down.
+ * Kept here rather than in `parse.ts` so tests that mock `parseCode` see their throw.
+ */
+export async function parseContained(path: string, text: string, lastGood: ParsedFile | undefined, patterns: PatternSets | undefined): Promise<ParsedFile | undefined> {
+  try {
+    return await parseCode(path, text, lastGood, { patterns });
+  } catch (error) {
+    return failedParse(path, text, error);
+  }
+}
+
+/** Each readable file of `paths` parsed on its own, unlinked, in order; a file whose parse throws stays listed as failed. */
 export async function parseFiles(root: string, paths: readonly string[], patterns: PatternSets | undefined): Promise<ParsedFile[]> {
   const parsed: ParsedFile[] = [];
   for (const path of paths) {
     const text = readCodeFile(root, path);
-    const file = text === undefined ? undefined : await parseCode(path, text, undefined, { patterns });
+    if (text === undefined) continue;
+    const file = await parseContained(path, text, undefined, patterns);
     if (file) parsed.push(file);
   }
   return parsed;

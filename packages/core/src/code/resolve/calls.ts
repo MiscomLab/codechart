@@ -1,5 +1,5 @@
 import type { CallRef, CodeSymbol } from '../model.js';
-import type { ParsedFile } from '../parse.js';
+import { errorMessage, type ParsedFile } from '../parse.js';
 import { pythonCallTarget } from './python-calls.js';
 import type { Found, Tracer } from './trace.js';
 
@@ -113,6 +113,8 @@ function withTarget(call: CallRef, target: FoundTarget): CallRef {
 }
 
 function resolveCall(parsed: ParsedFile, files: Files, call: CallRef, trace: Tracer, lookup: SymbolLookup): CallRef {
+  // A name the file binds in a function around the call: no arrow, whatever same-file or imported target says.
+  if (call.shadowed) return withTarget(call, undefined);
   const from = lookup.byId(parsed.file.path, call.from);
   if (!from || !call.via) return withTarget(call, undefined);
   if (parsed.file.lang === 'python') return withTarget(call, pythonCallTarget(parsed, files, call, from, trace));
@@ -126,17 +128,25 @@ function resolveCall(parsed: ParsedFile, files: Files, call: CallRef, trace: Tra
   return withTarget(call, namespaceTarget(call, parsed, trace, lookup));
 }
 
+/** What a link pass proved for one file's calls; `failed` when resolving them threw. */
+export interface ResolvedCalls {
+  calls: CallRef[];
+  failed?: ParsedFile['failed'];
+}
+
 /** Resolves calls in `paths`; every other file keeps its current calls. */
-export function resolveCalls(files: Files, paths: ReadonlySet<string>, trace: Tracer): Map<string, CallRef[]> {
+export function resolveCalls(files: Files, paths: ReadonlySet<string>, trace: Tracer): Map<string, ResolvedCalls> {
   const lookup = new SymbolLookup(files);
-  const out = new Map<string, CallRef[]>();
+  const out = new Map<string, ResolvedCalls>();
   for (const path of paths) {
     const parsed = files.get(path);
     if (!parsed) continue;
-    out.set(
-      path,
-      parsed.calls.map((call) => resolveCall(parsed, files, call, trace, lookup)),
-    );
+    try {
+      out.set(path, { calls: parsed.calls.map((call) => resolveCall(parsed, files, call, trace, lookup)) });
+    } catch (error) {
+      // Containment (COD-59): the file keeps its symbols, and every call it states goes name-only.
+      out.set(path, { calls: parsed.calls.map((call) => withTarget(call, undefined)), failed: { stage: 'link', message: errorMessage(error) } });
+    }
   }
   return out;
 }
