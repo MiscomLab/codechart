@@ -90,16 +90,18 @@ export function linkResolved(files: readonly ParsedFile[], pass: LinkPass): Pars
     try {
       after.set(path, { ...parsed, imports: parsed.imports.map((imp) => withDefinitions(imp, trace, map)) });
     } catch (error) {
-      // Containment (COD-59): the imports keep the resolution they just got; only the names past it are unproven.
-      after.set(path, { ...parsed, failed: { stage: 'link', message: errorMessage(error) } });
+      // Containment (COD-59): a failure unlinks the file at once, so later traces this pass cannot follow its imports.
+      const failed = { ...parsed, ...unlink(parsed), failed: { stage: 'link' as const, message: errorMessage(error) } };
+      map.set(path, failed);
+      after.set(path, failed);
     }
   }
   for (const [path, resolved] of resolveCalls(after, pass.calls ?? new Set(), trace)) {
     const parsed = after.get(path);
     if (parsed) after.set(path, { ...parsed, ...resolved });
   }
-  // Containment (COD-59): a file that failed anywhere in this pass is unproven, so none of its calls keeps an arrow.
-  for (const [path, parsed] of after) if (parsed.failed?.stage === 'link') after.set(path, { ...parsed, calls: parsed.calls.map(nameOnly) });
+  // Containment (COD-59): a file that failed anywhere in this pass is unproven, so it is unlinked and names its calls only.
+  for (const [path, parsed] of after) if (parsed.failed?.stage === 'link') after.set(path, { ...parsed, ...unlink(parsed), calls: parsed.calls.map(nameOnly) });
   return files.map((f) => after.get(f.file.path)!);
 }
 

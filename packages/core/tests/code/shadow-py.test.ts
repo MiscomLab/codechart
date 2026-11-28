@@ -156,6 +156,8 @@ interface Special {
   lines: string[];
   deps?: Record<string, string>;
   control?: boolean;
+  /** The marked call's name; `f` when omitted. */
+  call?: string;
 }
 
 /** Programs whose call must sit somewhere a position wrapper cannot reach. */
@@ -184,6 +186,35 @@ const SPECIALS: readonly Special[] = [
     title: 'a nonlocal write',
     lines: ['def run():', '    f = _P()', '    def inner():', '        nonlocal f', `        ${CLEAR}`, `        ${MARK}`, '        f()', '    inner()', 'run()'],
   },
+  // Gate 2 round 2: a type parameter binds its own name, never the bound or constraint expressions.
+  {
+    title: 'a type parameter bound',
+    call: 'Base',
+    lines: ['class Base(metaclass=_Meta):', '    pass', '', '', 'def run[T: Base]():', `    ${CLEAR}`, `    ${MARK}`, '    Base()', 'run()'],
+  },
+  {
+    title: 'a type parameter constraint tuple',
+    call: 'Base',
+    lines: [
+      'class Base(metaclass=_Meta):',
+      '    pass',
+      '',
+      'class Other(metaclass=_Meta):',
+      '    pass',
+      '',
+      'def run[T: (Base, Other)]():',
+      `    ${CLEAR}`,
+      `    ${MARK}`,
+      '    Base()',
+      'run()',
+    ],
+  },
+  {
+    title: 'a type parameter receiver bound',
+    call: 'join',
+    deps: { 'm.py': 'import builtins\n\nclass Base:\n    pass\n\ndef join(x):\n    builtins.__chart_trace__.append("m.py::def:join")\n    return x\n' },
+    lines: ['import m', '', 'def run[T: m.Base]():', `    ${CLEAR}`, `    ${MARK}`, "    m.join('a')", 'run()'],
+  },
 ];
 
 interface Program {
@@ -191,6 +222,7 @@ interface Program {
   text: string;
   deps?: Record<string, string>;
   control: boolean;
+  call?: string;
 }
 
 function programs(): Program[] {
@@ -206,7 +238,7 @@ function programs(): Program[] {
       out.push({ title: `${binding.title} (${position})`, text: `${PRELUDE}\n${lines.join('\n')}\n`, deps: binding.deps, control: !!binding.control });
     }
   }
-  for (const special of SPECIALS) out.push({ title: special.title, text: `${PRELUDE}\n${special.lines.join('\n')}\n`, deps: special.deps, control: !!special.control });
+  for (const special of SPECIALS) out.push({ title: special.title, text: `${PRELUDE}\n${special.lines.join('\n')}\n`, deps: special.deps, control: !!special.control, call: special.call });
   return out;
 }
 
@@ -293,7 +325,7 @@ beforeAll(async () => {
         oracleResult = { ok: false, called: false, trace: [], error: error ?? null };
       }
       const files: LinkedFiles = await linkFiles(tree);
-      const calls = callsNamed(files, 'f', 'a.py');
+      const calls = callsNamed(files, program.call ?? 'f', 'a.py');
       const call = calls.length === 1 ? calls[0] : undefined;
       outcomes.push({
         title: program.title,
@@ -383,4 +415,12 @@ describe('a deeply nested default (COD-59 gate 2)', () => {
     expect(parsed!.symbols.map((symbol) => symbol.path.join('.')).sort()).toEqual(['f', 'g']);
     expect(parsed!.calls.map((call) => call.name)).toContain('f');
   }, 60_000);
+});
+
+describe('a module-level signature walrus adds no export (COD-59 gate 2 round 2)', () => {
+  // Main's literal output for this file, from parseCode on 139609c.
+  it('keeps main’s exports for def g(x=(h := 1))', async () => {
+    const files = await linkFiles({ 'm.py': 'def g(x=(h := 1)):\n    pass\n' });
+    expect(fileOfFiles(files, 'm.py').exports).toStrictEqual({ names: [{ name: 'g' }], complete: true });
+  });
 });

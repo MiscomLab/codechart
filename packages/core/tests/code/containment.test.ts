@@ -8,7 +8,7 @@ import type { CallRef, Import } from '../../src/code/model.js';
 import { openCodeIndex, type CodeIndex } from '../../src/code/code-index.js';
 import { parseCode, type ParsedFile } from '../../src/code/parse.js';
 import { parseRepo } from '../../src/code/repo.js';
-import { linkCode } from '../../src/code/resolve/link.js';
+import { linkCode, linkResolved, resolveImports } from '../../src/code/resolve/link.js';
 import { createResolver, type Resolver } from '../../src/code/resolve/resolver.js';
 
 /**
@@ -298,6 +298,79 @@ describe('openCodeIndex update: a resolver throw is reported and recovers', () =
     expect(failedOf(index.file('src/a.ts'))).toBeUndefined();
     expect(callNamed(index.file('src/a.ts'), 'c')).toMatchObject({ to: 'src/b.ts::c::function', evidence: 'resolved' });
     expect(callNamed(index.file('src/a.ts'), 'f')).toMatchObject({ to: 'src/a.ts::f::function', evidence: 'resolved' });
+    expect(recovered.relinked).toContain('src/a.ts');
+  }, 30_000);
+});
+
+describe('a file failing the definitions or calls stage is unlinked (COD-59 gate 2 round 2)', () => {
+  const B = 'export function f() {}\n';
+
+  beforeEach(() => {
+    tracer.brokenHash = '';
+  });
+
+  it('drops an already-linked import and its definedIn when the definitions stage throws', async () => {
+    const tree = { 'a.ts': "import { f } from './b';\nexport function ra() { f(); }\n", 'b.ts': B };
+    const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((file): file is ParsedFile => !!file);
+    const first = new Map(linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path as keyof typeof tree])).map((file) => [file.file.path, file]));
+    expect(importOf(first.get('a.ts'), './b')).toMatchObject({ status: 'resolved', resolved: 'b.ts', names: [{ definedIn: 'b.ts' }] });
+
+    tracer.file = 'b.ts';
+    tracer.brokenHash = hash(B);
+    const paths = new Set(['a.ts', 'b.ts']);
+    const again = new Map(linkResolved([...first.values()], { definitions: paths, calls: paths }).map((file) => [file.file.path, file]));
+    const a = again.get('a.ts')!;
+    expect(failedOf(a)).toMatchObject({ stage: 'link' });
+    const imp = importOf(a, './b')!;
+    expect(imp.status).toBe('unknown');
+    expect(imp.resolved).toBeUndefined();
+    expect(imp.names?.[0]?.definedIn).toBeUndefined();
+    expect(callNamed(a, 'f')).toMatchObject({ evidence: 'name-only' });
+    expect(callNamed(a, 'f').to).toBeUndefined();
+  });
+
+  it('drops the resolved import when only the calls stage throws', async () => {
+    const tree = { 'a.ts': "import * as ns from './b';\nexport function run() { ns.f(); }\n", 'b.ts': B };
+    const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((file): file is ParsedFile => !!file);
+    const resolved = resolveImports(parsed, createResolver(Object.keys(tree), (path) => tree[path as keyof typeof tree]));
+    tracer.file = 'b.ts';
+    tracer.brokenHash = hash(B);
+    const paths = new Set(['a.ts', 'b.ts']);
+    const linked = new Map(linkResolved(resolved, { definitions: paths, calls: paths }).map((file) => [file.file.path, file]));
+    const a = linked.get('a.ts')!;
+    expect(failedOf(a)).toMatchObject({ stage: 'link' });
+    const imp = importOf(a, './b')!;
+    expect(imp.status).toBe('unknown');
+    expect(imp.resolved).toBeUndefined();
+    expect(imp.names?.[0]?.definedIn).toBeUndefined();
+    expect(callNamed(a, 'f')).toMatchObject({ evidence: 'name-only' });
+    expect(callNamed(a, 'f').to).toBeUndefined();
+  });
+});
+
+describe('an update whose only link change is a new failure reports it (COD-59 gate 2 round 2)', () => {
+  beforeEach(async () => {
+    write('package.json', '{"name":"x"}\n');
+    write('src/a.ts', "import { c } from './missing';\nexport function ra() {}\n");
+  });
+
+  it('lists the file in relinked although its imports and calls did not change', async () => {
+    const index: CodeIndex = await openCodeIndex(repo);
+    expect(importOf(index.file('src/a.ts'), './missing')?.status).toBe('unknown');
+
+    refuse.from = 'src/a.ts';
+    refuse.spec = './missing';
+    write('package.json', '{"name":"y"}\n');
+    const update = await index.update(['package.json']);
+    expect(failedOf(index.file('src/a.ts'))).toMatchObject({ stage: 'link' });
+    expect(importOf(index.file('src/a.ts'), './missing')?.status).toBe('unknown');
+    expect(update.relinked).toContain('src/a.ts');
+
+    refuse.from = '';
+    refuse.spec = '';
+    write('package.json', '{"name":"z"}\n');
+    const recovered = await index.update(['package.json']);
+    expect(failedOf(index.file('src/a.ts'))).toBeUndefined();
     expect(recovered.relinked).toContain('src/a.ts');
   }, 30_000);
 });

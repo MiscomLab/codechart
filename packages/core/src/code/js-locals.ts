@@ -35,10 +35,10 @@ export const JS_LOCALS = `${SCOPES}${BINDINGS}${DECLARATIONS}
 (class_declaration name: (identifier) @declName) @declaration
 (class name: (identifier) @selfName) @selfContainer
 `;
-/** A call the rule checks: its node, and the bound name that can shadow it (`undefined` for `this.f()`). */
-export interface ShadowableCall { node: Node; name: string | undefined; receiver?: boolean }
+/** A call the rule checks: its node, the bound name that can shadow it (`undefined` for `this.f()`), and the position an exempt declaration must precede (always, for a receiver). */
+export interface ShadowableCall { node: Node; name: string | undefined; check?: number }
 interface Scope { start: number; end: number; names: Set<string>; exempt: Map<string, number> }
-type Item = { start: number; kind: 'scope'; scope: Scope } | { start: number; kind: 'value' | 'declaration'; name: string; parentStart?: number; parentEnd?: number } | { start: number; kind: 'call'; node: Node; name: string; receiver?: boolean; scopes: Scope[] };
+type Item = { start: number; kind: 'scope'; scope: Scope } | { start: number; kind: 'value' | 'declaration'; name: string; parentStart?: number; parentEnd?: number } | { start: number; kind: 'call'; node: Node; name: string; check?: number; scopes: Scope[] };
 /** Ties at one start index: a scope first (an arrow's own parameter starts with it), then a call, then a name. */
 const rank = (item: Item): number => (item.kind === 'scope' ? 0 : item.kind === 'call' ? 2 : 1);
 /** Every scope, binding and call the query found, as items a single start-index sweep can file. */
@@ -77,7 +77,7 @@ function scopeItems(matches: readonly QueryMatch[], calls: readonly ShadowableCa
     if (declaration && declName) items.push({ start: declaration.startIndex, kind: 'declaration', name: declName.text, parentStart: declParent?.startIndex, parentEnd: declParent?.endIndex });
     if (selfScope && selfName) selfScope.names.add(selfName.text);
   }
-  for (const call of calls) items.push({ start: call.node.startIndex, kind: 'call', node: call.node, name: call.name ?? '', receiver: call.receiver, scopes: [] });
+  for (const call of calls) items.push({ start: call.node.startIndex, kind: 'call', node: call.node, name: call.name ?? '', check: call.check, scopes: [] });
   return items;
 }
 
@@ -107,8 +107,8 @@ export function shadowedCalls(matches: readonly QueryMatch[], calls: readonly Sh
   const shadowed = new Set<number>();
   for (const item of items) {
     if (item.kind !== 'call' || !item.name) continue;
-    const name = item.name;
-    if (item.scopes.some((scope) => scope.names.has(name) || (item.receiver ? scope.exempt.has(name) : (scope.exempt.get(name) ?? -1) > item.start))) shadowed.add(item.node.id);
+    const scope = [...item.scopes].reverse().find((s) => s.names.has(item.name!) || s.exempt.has(item.name!));
+    if (scope && (scope.names.has(item.name!) || (scope.exempt.get(item.name!) ?? -1) > item.check!)) shadowed.add(item.node.id);
   }
   return shadowed;
 }

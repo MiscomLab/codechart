@@ -152,7 +152,7 @@ function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?
   if (fn) {
     for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
     const typeParameters = def.childForFieldName('type_parameters');
-    if (typeParameters) for (const p of identifiers(typeParameters)) w.out.push({ scope: own, name: p, kind: 'other' });
+    if (typeParameters) for (const t of typeParameters.namedChildren) for (const name of t ? identifiers(t).slice(0, 1) : []) w.out.push({ scope: own, name, kind: 'other' });
   }
   for (const part of signature(def, decorated)) walkSignature(w, part, at, own, bind);
   const body = def.childForFieldName('body');
