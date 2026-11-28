@@ -274,13 +274,15 @@ export async function parseCode(path: string, text: string, lastGood?: LastGood,
   const file: FileInfo = { path, lang, hash: createHash('sha256').update(text).digest('hex') };
   const grammar = grammarOf(path);
   if (!grammar) return parseEntities(file, entityGrammarOf(path)!, text, lastGood, opts);
-  const { parser, tags, imports: query, locals } = await loadGrammar(grammar);
+  const { parser, tags, imports: query } = await loadGrammar(grammar);
   const tree = parser.parse(text);
   if (!tree) throw new Error(`tree-sitter returned no tree for ${path}`);
   try {
     const previous = Array.isArray(lastGood) ? undefined : (lastGood as ParsedFile | undefined);
     const errors = tree.rootNode.hasError ? errorNodes(tree.rootNode) : [];
-    const extracted = extractSymbols(path, tree, tags, grammar);
+    // One matches pass serves both: the tags patterns and the locals patterns appended to them.
+    const matches = tags.matches(tree.rootNode);
+    const extracted = extractSymbols(path, tree, tags, grammar, matches);
     const good = keepLastGoodSymbols(extracted, Array.isArray(lastGood) ? lastGood : previous?.symbols);
     const python = grammar === 'python' ? extractPythonImports(path, tree, query, extracted.symbols) : undefined;
     const stated = python ?? extractImports(path, tree, query);
@@ -290,7 +292,7 @@ export async function parseCode(path: string, text: string, lastGood?: LastGood,
       parseErrors: extracted.errors,
       imports: keepLastGoodImports(stated.imports, stated.hidden, extracted.errors, previous, text).map(unlinked),
       exports: keepLastGoodExports(stated.exports, extracted.errors, previous, text),
-      calls: extractCalls(tree, tags, good, errors, python ? 'python' : undefined, locals),
+      calls: extractCalls(matches, good, errors, python ? 'python' : undefined),
       entities: [],
       refs: [],
       ...(python && { bindings: python.bindings }),

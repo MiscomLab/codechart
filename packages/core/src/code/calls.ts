@@ -1,4 +1,4 @@
-import type { Node, Query, Tree } from 'web-tree-sitter';
+import type { Node, QueryMatch } from 'web-tree-sitter';
 import { shadowedCalls, type ShadowableCall } from './js-locals.js';
 import type { CallRef, CallVia, CodeSymbol } from './model.js';
 import { nodeRange, touches } from './tree.js';
@@ -68,23 +68,21 @@ function fromSymbol(symbols: readonly CodeSymbol[], kept: ReadonlySet<string>, c
 /**
  * Calls from the grammar's `@reference.call` captures. `from` is the innermost definition around the call; a call at
  * file scope has no symbol to point at and is skipped. Calls in or around a syntax error are not read: the broken text
- * proves nothing. Evidence is `name-only` until the link pass proves a target; `locals` marks the calls a binding in an
- * enclosing function shadows.
+ * proves nothing. Evidence is `name-only` until the link pass proves a target; the same matches' locals captures mark
+ * the calls a binding in an enclosing function shadows.
  */
 export function extractCalls(
-  tree: Tree,
-  tags: Query,
+  matches: readonly QueryMatch[],
   symbols: { symbols: readonly CodeSymbol[]; kept: readonly string[] },
   errors: readonly Node[],
   grammar: 'python' | undefined = undefined,
-  locals?: Query,
 ): CallRef[] {
   const calls: CallRef[] = [];
   const scoped: ShadowableCall[] = [];
   const seen = new Set<number>();
   const kept = new Set(symbols.kept);
   const python = grammar === 'python';
-  for (const match of tags.matches(tree.rootNode)) {
+  for (const match of matches) {
     const ref = match.captures.find((c) => c.name === 'reference.call')?.node;
     const name = match.captures.find((c) => c.name === 'name')?.node;
     if (!ref || !name || seen.has(ref.id)) continue;
@@ -106,7 +104,7 @@ export function extractCalls(
     // Only a bare name or an identifier receiver can be shadowed; `this.f()` and `a.b.f()` are resolved by their shape.
     scoped.push({ node: call, name: via === 'bare' ? name.text : receiver });
   }
-  if (!locals) return calls;
-  const shadowed = shadowedCalls(tree.rootNode, locals, scoped);
+  if (python) return calls;
+  const shadowed = shadowedCalls(matches, scoped);
   return calls.map((call, i) => (shadowed.has(scoped[i]!.node.id) ? { ...call, shadowed: true as const } : call));
 }

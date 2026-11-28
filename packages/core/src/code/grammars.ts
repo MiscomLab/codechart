@@ -70,8 +70,6 @@ export interface LoadedGrammar {
   parser: Parser;
   tags: Query;
   imports: Query;
-  /** The scope and binding query the shadowing rule reads; absent for Python. */
-  locals?: Query;
 }
 
 let runtime: Promise<typeof import('web-tree-sitter')> | undefined;
@@ -117,12 +115,9 @@ async function open(grammar: Grammar | EntityGrammar) {
 /** The grammar, loaded once per process. */
 export const loadGrammar = once(async (grammar: Grammar): Promise<LoadedGrammar> => {
   const { parser, query } = await open(grammar);
-  return {
-    parser,
-    tags: query(tagsSource(grammar)),
-    imports: query(IMPORTS[grammar]),
-    ...(grammar !== 'python' && { locals: query(grammar === 'javascript' ? JS_LOCALS : TS_LOCALS) }),
-  };
+  // The locals patterns ride the tags query: one tree pass, and symbols and calls read the same matches.
+  const locals = grammar === 'python' ? '' : grammar === 'javascript' ? JS_LOCALS : TS_LOCALS;
+  return { parser, tags: query(tagsSource(grammar) + locals), imports: query(IMPORTS[grammar]) };
 });
 
 /** A grammar of a language without imports: a parser, and for Bash the query its functions are read with. */

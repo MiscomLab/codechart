@@ -1,4 +1,4 @@
-import type { Node, Query } from 'web-tree-sitter';
+import type { Node, QueryMatch } from 'web-tree-sitter';
 
 /**
  * COD-59: what can shadow a TS/JS call, read from the parse's tree: one query per grammar captures every scope
@@ -9,7 +9,6 @@ import type { Node, Query } from 'web-tree-sitter';
 const SCOPES = `
 [(function_declaration) (generator_function_declaration) (function_expression) (generator_function) (arrow_function) (method_definition) (class_static_block) (class)] @container
 `;
-
 /** Names a value binding introduces, wherever the grammar spells the pattern. */
 const BINDINGS = `
 (arrow_function parameter: (identifier) @binding) (variable_declarator name: (identifier) @binding) (assignment_expression left: (identifier) @binding)
@@ -45,27 +44,17 @@ export const JS_LOCALS = `${SCOPES}${BINDINGS}${DECLARATIONS}
 `;
 
 /** A call the rule checks: its node, and the bound name that can shadow it (`undefined` for `this.f()`). */
-export interface ShadowableCall {
-  node: Node;
-  name: string | undefined;
-}
+export interface ShadowableCall { node: Node; name: string | undefined }
 
-interface Scope {
-  start: number;
-  end: number;
-  names: Set<string>;
-}
+interface Scope { start: number; end: number; names: Set<string> }
 
-type Item =
-  | { start: number; kind: 'scope'; scope: Scope }
-  | { start: number; kind: 'value' | 'declaration'; name: string; parentEnd?: number }
-  | { start: number; kind: 'call'; node: Node; name: string; scopes: Scope[] };
+type Item = { start: number; kind: 'scope'; scope: Scope } | { start: number; kind: 'value' | 'declaration'; name: string; parentEnd?: number } | { start: number; kind: 'call'; node: Node; name: string; scopes: Scope[] };
 
 /** Ties at one start index: a scope first (an arrow's own parameter starts with it), then a call, then a name. */
 const rank = (item: Item): number => (item.kind === 'scope' ? 0 : item.kind === 'call' ? 2 : 1);
 
 /** Every scope, binding and call the query found, as items a single start-index sweep can file. */
-function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[]): Item[] {
+function scopeItems(matches: readonly QueryMatch[], calls: readonly ShadowableCall[]): Item[] {
   const items: Item[] = [];
   const scopes = new Map<number, Scope>();
   const scopeOf = (node: Node): Scope => {
@@ -76,7 +65,6 @@ function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[])
     items.push({ start: scope.start, kind: 'scope', scope });
     return scope;
   };
-  const matches = locals.matches(root);
   const declared = new Set(matches.flatMap((match) => match.captures.filter((capture) => capture.name === 'declName').map((capture) => capture.node.id)));
   const seen = new Set<number>();
   for (const match of matches) {
@@ -118,8 +106,8 @@ function owner(stack: readonly Scope[], item: Item): Scope | undefined {
  * is conservative: a block-scoped binding or a write after the call still counts, and a declaration's name belongs to
  * the scope around the declaration, not to the scope it opens.
  */
-export function shadowedCalls(root: Node, locals: Query, calls: readonly ShadowableCall[]): ReadonlySet<number> {
-  const items = scopeItems(root, locals, calls);
+export function shadowedCalls(matches: readonly QueryMatch[], calls: readonly ShadowableCall[]): ReadonlySet<number> {
+  const items = scopeItems(matches, calls);
   items.sort((a, b) => a.start - b.start || rank(a) - rank(b) || (a.kind === 'scope' && b.kind === 'scope' ? b.scope.end - a.scope.end : 0));
   const stack: Scope[] = [];
   for (const item of items) {
