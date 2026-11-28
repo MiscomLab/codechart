@@ -138,6 +138,19 @@ const TEMPLATES: readonly Template[] = [
     also: 'tsx',
   },
   { id: 83, site: 'statement', header: 'namespace M { export function g() {} }\n', bodies: ['import f = M.g; function run() { @ }'], also: 'tsx' },
+  // Gate 2: a declaration directly in the body is exempt for a bare call, but an `ns.f()` receiver still sees it.
+  {
+    id: 84,
+    site: 'statement',
+    header: '',
+    call: 'ns.f()',
+    bodies: [
+      "import * as ns from './b'; function run() { function ns() {} @ }",
+      "import * as ns from './b'; function run() { const ns = () => {}; @ }",
+      "import * as ns from './b'; function run() { var ns = () => {}; @ }",
+    ],
+    also: 'tsx-js',
+  },
 ];
 
 /** Templates a call must resolve for: they bind `f` nowhere around the call, so a name-only result loses a real arrow. */

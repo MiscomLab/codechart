@@ -1,6 +1,6 @@
 import type { CodeRef, Import, ImportedName } from '../model.js';
-import { errorMessage, withoutLinkFailure, type ParsedFile } from '../parse.js';
-import { resolveCalls } from './calls.js';
+import { errorMessage, unlink, withoutLinkFailure, type ParsedFile } from '../parse.js';
+import { nameOnly, resolveCalls } from './calls.js';
 import type { Resolver } from './resolver.js';
 import { createTracer, submoduleIn, type Tracer } from './trace.js';
 
@@ -40,8 +40,8 @@ function withResolvedImports(parsed: ParsedFile, resolver: Resolver): ParsedFile
   try {
     return resolveFileImports(clean, resolver);
   } catch (error) {
-    // Containment (COD-59): the file keeps the imports and references it had, unresolved for this pass.
-    return { ...clean, failed: { stage: 'link', message: errorMessage(error) } };
+    // Containment (COD-59): a throw leaves the file's imports and references unlinked, so no stale resolution survives.
+    return { ...clean, ...unlink(clean), failed: { stage: 'link', message: errorMessage(error) } };
   }
 }
 
@@ -98,6 +98,8 @@ export function linkResolved(files: readonly ParsedFile[], pass: LinkPass): Pars
     const parsed = after.get(path);
     if (parsed) after.set(path, { ...parsed, ...resolved });
   }
+  // Containment (COD-59): a file that failed anywhere in this pass is unproven, so none of its calls keeps an arrow.
+  for (const [path, parsed] of after) if (parsed.failed?.stage === 'link') after.set(path, { ...parsed, calls: parsed.calls.map(nameOnly) });
   return files.map((f) => after.get(f.file.path)!);
 }
 

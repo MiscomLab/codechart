@@ -48,6 +48,23 @@ vi.mock('../../src/code/resolve/trace.js', async (importOriginal) => {
   return { ...actual, createTracer };
 });
 
+// A resolver that can be told to refuse one import: the link pass must unlink that file, not keep its last resolution.
+const refuse = vi.hoisted(() => ({ from: '', spec: '' }));
+vi.mock('../../src/code/resolve/resolver.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/code/resolve/resolver.js')>();
+  const createResolver: typeof actual.createResolver = (files, read, probes) => {
+    const inner = actual.createResolver(files, read, probes);
+    return {
+      resolve: (from, spec, kind, context) => {
+        if (from === refuse.from && spec === refuse.spec) throw new Error(`resolver refuses ${spec} from ${from}`);
+        return inner.resolve(from, spec, kind, context);
+      },
+      ref: (ref) => inner.ref(ref),
+    };
+  };
+  return { ...actual, createResolver };
+});
+
 const DEEP = `x = ${'['.repeat(200_000)}${']'.repeat(200_000)}\n`;
 const GOOD_PY = 'def f():\n    return 1\n\nclass K:\n    pass\n';
 const hash = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -214,5 +231,73 @@ describe('openCodeIndex recovers a link failure caused by another file', () => {
     await index.update(['src/b.ts']);
     expect(failedOf(index.file('src/x.ts'))).toBeUndefined();
     expect(callNamed(index.file('src/x.ts'), 'f')).toMatchObject({ to: 'src/b.ts::f::function', evidence: 'resolved' });
+  }, 30_000);
+});
+
+describe('a relink that throws unlinks the file and names its calls only', () => {
+  it('drops a previous resolution and every call target when the resolver refuses the import', async () => {
+    const tree = {
+      'a.ts': "import { c } from './c';\nexport function f() {}\nexport function run() { c(); f(); }\n",
+      'c.ts': 'export function c() {}\n',
+    };
+    const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((file): file is ParsedFile => !!file);
+    const good = createResolver(Object.keys(tree), (path) => tree[path as keyof typeof tree]);
+    const first = new Map(linkCode(parsed, good).map((file) => [file.file.path, file]));
+    expect(importOf(first.get('a.ts'), './c')).toMatchObject({ status: 'resolved', resolved: 'c.ts' });
+
+    const throwing: Resolver = {
+      resolve: (from, spec, kind, context) => {
+        if (from === 'a.ts' && spec === './c') throw new Error('resolver refuses ./c');
+        return good.resolve(from, spec, kind, context);
+      },
+      ref: (ref) => good.ref(ref),
+    };
+    const second = new Map(linkCode([...first.values()], throwing).map((file) => [file.file.path, file]));
+    const a = second.get('a.ts')!;
+    expect(failedOf(a)).toMatchObject({ stage: 'link' });
+    const imp = importOf(a, './c')!;
+    expect(imp.status).toBe('unknown');
+    expect(imp.resolved).toBeUndefined();
+    expect(imp.names?.[0]?.definedIn).toBeUndefined();
+    expect(callNamed(a, 'c').evidence).toBe('name-only');
+    expect(callNamed(a, 'c').to).toBeUndefined();
+    // Same-file calls go name-only too: the file as a whole is unproven.
+    expect(callNamed(a, 'f').evidence).toBe('name-only');
+    expect(callNamed(a, 'f').to).toBeUndefined();
+  });
+});
+
+describe('openCodeIndex update: a resolver throw is reported and recovers', () => {
+  const A = "import { c } from './b';\nexport function f() {}\nexport function run() { c(); f(); }\n";
+
+  beforeEach(async () => {
+    write('package.json', '{"name":"x"}\n');
+    write('src/a.ts', A);
+    write('src/b.ts', 'export function c() {}\n');
+  });
+
+  it('names a.ts calls only and lists it relinked, then recovers on the next config update', async () => {
+    const index: CodeIndex = await openCodeIndex(repo);
+    expect(callNamed(index.file('src/a.ts'), 'c').to).toBe('src/b.ts::c::function');
+
+    refuse.from = 'src/a.ts';
+    refuse.spec = './b';
+    write('package.json', '{"name":"y"}\n');
+    const failed = await index.update(['package.json']);
+    expect(failedOf(index.file('src/a.ts'))).toMatchObject({ stage: 'link' });
+    expect(importOf(index.file('src/a.ts'), './b')?.status).toBe('unknown');
+    expect(callNamed(index.file('src/a.ts'), 'c').evidence).toBe('name-only');
+    expect(callNamed(index.file('src/a.ts'), 'c').to).toBeUndefined();
+    expect(callNamed(index.file('src/a.ts'), 'f').to).toBeUndefined();
+    expect(failed.relinked).toContain('src/a.ts');
+
+    refuse.from = '';
+    refuse.spec = '';
+    write('package.json', '{"name":"z"}\n');
+    const recovered = await index.update(['package.json']);
+    expect(failedOf(index.file('src/a.ts'))).toBeUndefined();
+    expect(callNamed(index.file('src/a.ts'), 'c')).toMatchObject({ to: 'src/b.ts::c::function', evidence: 'resolved' });
+    expect(callNamed(index.file('src/a.ts'), 'f')).toMatchObject({ to: 'src/a.ts::f::function', evidence: 'resolved' });
+    expect(recovered.relinked).toContain('src/a.ts');
   }, 30_000);
 });

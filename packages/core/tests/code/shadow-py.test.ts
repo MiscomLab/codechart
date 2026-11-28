@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { CallRef } from '../../src/code/model.js';
+import { parseCode } from '../../src/code/parse.js';
 import { callsNamed, fileOfFiles, linkFiles, type LinkedFiles } from './scope-helpers.js';
 
 /**
@@ -371,4 +372,15 @@ describe('a module-level def signature binds no module name (COD-59 follow-up)',
     const imp = fileOfFiles(files, 'a.py').imports.find((item) => item.spec === 'm');
     expect(imp?.names).toStrictEqual([{ imported: 'k', local: 'k', definedIn: 'm.py' }]);
   });
+});
+
+describe('a deeply nested default (COD-59 gate 2)', () => {
+  it('parses 50,000 nested brackets, keeps both defs and the call, and marks no failure', async () => {
+    const text = `def f():\n    pass\n\ndef g(a=${'['.repeat(50_000)}${']'.repeat(50_000)}):\n    f()\n`;
+    const parsed = await parseCode('a.py', text);
+    expect(parsed).toBeDefined();
+    expect(parsed!.failed).toBeUndefined();
+    expect(parsed!.symbols.map((symbol) => symbol.path.join('.')).sort()).toEqual(['f', 'g']);
+    expect(parsed!.calls.map((call) => call.name)).toContain('f');
+  }, 60_000);
 });

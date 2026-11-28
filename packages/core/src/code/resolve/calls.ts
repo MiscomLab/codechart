@@ -112,6 +112,9 @@ function withTarget(call: CallRef, target: FoundTarget): CallRef {
   return nameOnly;
 }
 
+/** A call with no arrow: `to` dropped, evidence name-only, a `shadowed` flag kept. */
+export const nameOnly = (call: CallRef): CallRef => withTarget(call, undefined);
+
 function resolveCall(parsed: ParsedFile, files: Files, call: CallRef, trace: Tracer, lookup: SymbolLookup): CallRef {
   // A name the file binds in a function around the call: no arrow, whatever same-file or imported target says.
   if (call.shadowed) return withTarget(call, undefined);
@@ -145,7 +148,7 @@ export function resolveCalls(files: Files, paths: ReadonlySet<string>, trace: Tr
       out.set(path, { calls: parsed.calls.map((call) => resolveCall(parsed, files, call, trace, lookup)) });
     } catch (error) {
       // Containment (COD-59): the file keeps its symbols, and every call it states goes name-only.
-      out.set(path, { calls: parsed.calls.map((call) => withTarget(call, undefined)), failed: { stage: 'link', message: errorMessage(error) } });
+      out.set(path, { calls: parsed.calls.map(nameOnly), failed: { stage: 'link', message: errorMessage(error) } });
     }
   }
   return out;

@@ -124,18 +124,18 @@ function signature(def: Node, decorated: Node | undefined): Node[] {
   return parts;
 }
 
-/**
- * What a signature binds: a walrus target in the enclosing function (CPython runs a default or annotation where the def
- * is written), a lambda's parameters in the def's own scope. At module or class level a walrus stays in the def's scope
- * too, so a module-level def's signature can never add a module name (exports stay as main's). Nothing else binds here.
- */
+/** What a signature binds: a walrus target in the enclosing function (or the def's scope at module/class level, so no
+ * module name is added), a lambda's parameters in the def's own scope. Nothing else. */
 function walkSignature(w: Walker, node: Node, at: Scope, own: string, bind: Bind): void {
   const toEnclosing: Bind = at.isFunction ? bind : (name, kind, extra = {}) => w.out.push({ scope: own, name, kind, ...extra });
-  for (const child of node.namedChildren) {
-    if (!child) continue;
-    if (child.type === 'lambda') for (const p of parameterNames(child.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
-    else if (child.type === 'named_expression') for (const name of targets(child.childForFieldName('name'))) toEnclosing(name, 'other');
-    walkSignature(w, child, at, own, bind);
+  const stack = [node];
+  while (stack.length) {
+    for (const child of stack.pop()!.namedChildren) {
+      if (!child) continue;
+      if (child.type === 'lambda') for (const p of parameterNames(child.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
+      else if (child.type === 'named_expression') for (const name of targets(child.childForFieldName('name'))) toEnclosing(name, 'other');
+      stack.push(child);
+    }
   }
 }
 

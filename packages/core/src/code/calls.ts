@@ -102,7 +102,7 @@ export function extractCalls(
       range: nodeRange(call),
     });
     // Only a bare name or an identifier receiver can be shadowed; `this.f()` and `a.b.f()` are resolved by their shape.
-    scoped.push({ node: call, name: via === 'bare' ? name.text : receiver });
+    scoped.push({ node: call, name: via === 'bare' ? name.text : receiver, receiver: via === 'member' });
   }
   if (python) return calls;
   const shadowed = shadowedCalls(matches, scoped);

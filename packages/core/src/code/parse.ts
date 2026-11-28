@@ -232,6 +232,11 @@ function unlinked(imp: Import): Import {
   return copy;
 }
 
+/** A file's imports and references with their link evidence dropped, as a fresh parse leaves them. */
+export function unlink(parsed: Pick<ParsedFile, 'imports' | 'refs'>): Pick<ParsedFile, 'imports' | 'refs'> {
+  return { imports: parsed.imports.map(unlinked), refs: parsed.refs.map(unlinkedRef) };
+}
+
 /** A thrown error's text, for a failed entry's `message`. */
 export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

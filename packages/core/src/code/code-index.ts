@@ -106,7 +106,7 @@ const sameImports = (a: readonly ParsedFile['imports'][number][], b: readonly Pa
   isDeepStrictEqual(a.map(importShape), b.map(importShape));
 
 const sameLinks = (a: ParsedFile | undefined, b: ParsedFile | undefined): boolean =>
-  !!a && !!b && isDeepStrictEqual(a.imports, b.imports) && isDeepStrictEqual(a.calls, b.calls) && isDeepStrictEqual(a.refs, b.refs);
+  !!a && !!b && isDeepStrictEqual(a.imports, b.imports) && isDeepStrictEqual(a.calls, b.calls) && isDeepStrictEqual(a.refs, b.refs) && isDeepStrictEqual(a.failed, b.failed);
 
 /** What other files can observe: the symbol identities, export bindings and whether the export list is complete. */
 const surface = (parsed: ParsedFile): string =>
