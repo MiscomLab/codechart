@@ -357,3 +357,18 @@ describe('a module-level type alias (G8)', () => {
     });
   });
 });
+
+describe('a module-level def signature binds no module name (COD-59 follow-up)', () => {
+  // The values main prints for the same tree (parseCode/linkCode): a lambda in a default is no module binding, so `k`
+  // stays the module's one binding and the importer proves it.
+  it('keeps k the module binding it was, and no lambda parameter becomes an export', async () => {
+    const files = await linkFiles({
+      'm.py': 'def f(key=lambda k: k):\n    pass\n\ndef g(x=(lambda u: u)):\n    pass\n\nk = 1\n',
+      'a.py': 'from m import k\n',
+    });
+    expect(fileOfFiles(files, 'm.py').exports).toStrictEqual({ names: [{ name: 'f' }, { name: 'g' }, { name: 'k' }], complete: true });
+    expect(fileOfFiles(files, 'a.py').exports).toStrictEqual({ names: [{ name: 'k', local: 'k' }], complete: true });
+    const imp = fileOfFiles(files, 'a.py').imports.find((item) => item.spec === 'm');
+    expect(imp?.names).toStrictEqual([{ imported: 'k', local: 'k', definedIn: 'm.py' }]);
+  });
+});

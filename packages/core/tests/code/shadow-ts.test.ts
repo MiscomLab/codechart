@@ -302,9 +302,9 @@ async function checkGroup(all: readonly GeneratedCase[], harness: Harness, extra
     const shadowed = !!binding?.own.some((declaration) => declaration.file === c.path && insideContainer(declaration, info.containers));
     const target = call.to ? repo.files.get(call.to.slice(0, call.to.indexOf('::')))?.symbols.find((symbol) => symbol.id === call.to) : undefined;
     const declared = primary(info.callee?.target ?? [], c.path);
-    // A function declaration in a function around the call is no shadow where tsc and the same-file lookup agree on it
-    // (template 48: a nested `function f` called in place), so its arrow is allowed when it is the declaration tsc names.
-    const keptFunction = shadowed && declared?.kind === 'FunctionDeclaration' && !!target && !!call.to && isTarget(declared, target, target.path.at(-1)!);
+    // A function declaration or a function-valued variable declaration in a function around the call is no shadow where
+    // tsc and the same-file lookup agree on it (templates 48, 49, 50): a sound arrow replaces the name-only demand.
+    const keptFunction = shadowed && (declared?.kind === 'FunctionDeclaration' || declared?.kind === 'VariableDeclaration') && !!target && !!call.to && isTarget(declared, target, target.path.at(-1)!);
     if (shadowed && !keptFunction) {
       // (a) The checker files this name in a value scope around the call: no arrow, and the flag that says why.
       if (call.to || call.evidence !== 'name-only' || shadowedOf(call) !== true) {

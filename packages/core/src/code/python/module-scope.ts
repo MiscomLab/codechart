@@ -114,20 +114,35 @@ function bindTypeAlias(node: Node, at: Scope, bind: Bind): void {
   if (alias) bind(alias, 'other');
 }
 
-/** The parts of a def evaluated where it is written: its parameters (with defaults and annotations) and its return type. */
-function signature(def: Node): Node[] {
-  const parts: Node[] = [];
-  const parameters = def.childForFieldName('parameters');
-  if (parameters) parts.push(parameters);
-  const returns = def.childForFieldName('return_type');
-  if (returns) parts.push(returns);
+/** The parts of a def or class evaluated where it is written: its decorators, signature and superclass arguments. */
+function signature(def: Node, decorated: Node | undefined): Node[] {
+  const parts: Node[] = (decorated?.namedChildren ?? []).filter((part): part is Node => !!part && part.id !== def.id);
+  for (const field of ['parameters', 'return_type', 'superclasses']) {
+    const part = def.childForFieldName(field);
+    if (part) parts.push(part);
+  }
   return parts;
 }
 
 /**
+ * What a signature binds: a walrus target in the enclosing function (CPython runs a default or annotation where the def
+ * is written), a lambda's parameters in the def's own scope. At module or class level a walrus stays in the def's scope
+ * too, so a module-level def's signature can never add a module name (exports stay as main's). Nothing else binds here.
+ */
+function walkSignature(w: Walker, node: Node, at: Scope, own: string, bind: Bind): void {
+  const toEnclosing: Bind = at.isFunction ? bind : (name, kind, extra = {}) => w.out.push({ scope: own, name, kind, ...extra });
+  for (const child of node.namedChildren) {
+    if (!child) continue;
+    if (child.type === 'lambda') for (const p of parameterNames(child.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
+    else if (child.type === 'named_expression') for (const name of targets(child.childForFieldName('name'))) toEnclosing(name, 'other');
+    walkSignature(w, child, at, own, bind);
+  }
+}
+
+/**
  * A `def` or `class` binds its name here; its parameters and body bind in its own scope. Its decorators, signature and
- * (for a class) superclass arguments run in the enclosing scope: a walrus there binds there, as CPython does, and a
- * lambda there binds its parameters there too (a loss only). A def's PEP 695 type parameters bind in its own scope.
+ * (for a class) superclass arguments run in the enclosing scope: a walrus there binds there, as CPython does. A def's
+ * PEP 695 type parameters bind in its own scope.
  */
 function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?: Node): void {
   const name = def.childForFieldName('name')?.text;
@@ -136,14 +151,10 @@ function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?
   const fn = def.type === 'function_definition';
   if (fn) {
     for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
-    for (const part of signature(def)) walk(w, part, at);
     const typeParameters = def.childForFieldName('type_parameters');
     if (typeParameters) for (const p of identifiers(typeParameters)) w.out.push({ scope: own, name: p, kind: 'other' });
-  } else {
-    const superclasses = def.childForFieldName('superclasses');
-    if (superclasses) walk(w, superclasses, at);
   }
-  for (const part of decorated?.namedChildren ?? []) if (part && part.id !== def.id) walk(w, part, at);
+  for (const part of signature(def, decorated)) walkSignature(w, part, at, own, bind);
   const body = def.childForFieldName('body');
   if (!body) return;
   const outer = at.isFunction ? [at.scope, ...at.outer] : at.outer;

@@ -7,36 +7,22 @@ import type { Node, Query } from 'web-tree-sitter';
  */
 /** Function-like nodes that open a scope: parameters, locals and declarations inside them shadow the names they bind. */
 const SCOPES = `
-(function_declaration) @container
-(generator_function_declaration) @container
-(function_expression) @container
-(generator_function) @container
-(arrow_function) @container
-(method_definition) @container
-(class_static_block) @container
-(class) @container
+[(function_declaration) (generator_function_declaration) (function_expression) (generator_function) (arrow_function) (method_definition) (class_static_block) (class)] @container
 `;
 
 /** Names a value binding introduces, wherever the grammar spells the pattern. */
 const BINDINGS = `
-(arrow_function parameter: (identifier) @binding)
-(variable_declarator name: (identifier) @binding)
-(assignment_expression left: (identifier) @binding)
-(catch_clause parameter: (identifier) @binding)
-(for_in_statement left: (identifier) @binding)
-(shorthand_property_identifier_pattern) @binding
-(pair_pattern value: (identifier) @binding)
-(array_pattern (identifier) @binding)
-(rest_pattern (identifier) @binding)
-(assignment_pattern left: (identifier) @binding)
+(arrow_function parameter: (identifier) @binding) (variable_declarator name: (identifier) @binding) (assignment_expression left: (identifier) @binding)
+(catch_clause parameter: (identifier) @binding) (for_in_statement left: (identifier) @binding) (shorthand_property_identifier_pattern) @binding
+(pair_pattern value: (identifier) @binding) (array_pattern (identifier) @binding) (rest_pattern (identifier) @binding) (assignment_pattern left: (identifier) @binding)
 `;
 
 /** A declaration's own name binds around the declaration; a named expression's name inside the expression. */
 const DECLARATIONS = `
-(_ (function_declaration name: (identifier) @declName) @declaration) @declParent
-(_ (generator_function_declaration name: (identifier) @declName) @declaration) @declParent
-(function_expression name: (identifier) @selfName) @selfContainer
-(generator_function name: (identifier) @selfName) @selfContainer
+(_ (function_declaration name: (identifier) @declName) @declaration) @declParent (_ (generator_function_declaration name: (identifier) @declName) @declaration) @declParent
+(_ (lexical_declaration (variable_declarator name: (identifier) @declName value: [(arrow_function) (function_expression) (generator_function)])) @declaration) @declParent
+(_ (variable_declaration (variable_declarator name: (identifier) @declName value: [(arrow_function) (function_expression) (generator_function)])) @declaration) @declParent
+(function_expression name: (identifier) @selfName) @selfContainer (generator_function name: (identifier) @selfName) @selfContainer
 `;
 /** TS/TSX: typed parameters, classes, enums, namespaces and import aliases; TS parses `using f = x` as an assignment. */
 export const TS_LOCALS = `${SCOPES}${BINDINGS}${DECLARATIONS}
@@ -90,8 +76,10 @@ function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[])
     items.push({ start: scope.start, kind: 'scope', scope });
     return scope;
   };
+  const matches = locals.matches(root);
+  const declared = new Set(matches.flatMap((match) => match.captures.filter((capture) => capture.name === 'declName').map((capture) => capture.node.id)));
   const seen = new Set<number>();
-  for (const match of locals.matches(root)) {
+  for (const match of matches) {
     let declaration: Node | undefined;
     let declName: Node | undefined;
     let declParent: Node | undefined;
@@ -100,8 +88,8 @@ function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[])
     for (const capture of match.captures) {
       if (capture.name === 'container') scopeOf(capture.node);
       else if (capture.name === 'binding') {
-        // `using f = x` matches both the using statement and its declarator.
-        if (seen.has(capture.node.id)) continue;
+        // `using f = x` matches twice; a function-valued declarator is a declaration, not a shadowing binding.
+        if (seen.has(capture.node.id) || declared.has(capture.node.id)) continue;
         seen.add(capture.node.id);
         items.push({ start: capture.node.startIndex, kind: 'value', name: capture.node.text });
       } else if (capture.name === 'declaration') declaration = capture.node;
