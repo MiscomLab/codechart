@@ -301,7 +301,11 @@ async function checkGroup(all: readonly GeneratedCase[], harness: Harness, extra
     const binding = scopeBinding(call, info.callee, info.receiver);
     const shadowed = !!binding?.own.some((declaration) => declaration.file === c.path && insideContainer(declaration, info.containers));
     const target = call.to ? repo.files.get(call.to.slice(0, call.to.indexOf('::')))?.symbols.find((symbol) => symbol.id === call.to) : undefined;
-    if (shadowed) {
+    const declared = primary(info.callee?.target ?? [], c.path);
+    // A function declaration in a function around the call is no shadow where tsc and the same-file lookup agree on it
+    // (template 48: a nested `function f` called in place), so its arrow is allowed when it is the declaration tsc names.
+    const keptFunction = shadowed && declared?.kind === 'FunctionDeclaration' && !!target && !!call.to && isTarget(declared, target, target.path.at(-1)!);
+    if (shadowed && !keptFunction) {
       // (a) The checker files this name in a value scope around the call: no arrow, and the flag that says why.
       if (call.to || call.evidence !== 'name-only' || shadowedOf(call) !== true) {
         harness.missedShadow.push(describeCase(c, call, target, primary(binding?.own ?? [], c.path), shadowed));
@@ -310,7 +314,6 @@ async function checkGroup(all: readonly GeneratedCase[], harness: Harness, extra
       // (b) An arrow must be the declaration the checker names; an object-literal member named like a function is a
       // documented blind spot (README "Calls: what is not resolved"), where core's arrow may name that member.
       harness.resolved++;
-      const declared = primary(info.callee?.target ?? [], c.path);
       if (shadowedOf(call) !== undefined && !BLIND_SPOTS.has(c.templateId)) harness.strayShadow.push(describeCase(c, call, target, declared, shadowed));
       if (!target || !declared || !isTarget(declared, target, target.path.at(-1)!)) {
         if (BLIND_SPOTS.has(c.templateId)) harness.blindSpotResolved++;

@@ -132,7 +132,10 @@ describe('openCodeIndex survives and recovers (good -> deep -> good)', () => {
     write('mod.py', DEEP);
     await index.update(['mod.py']);
     expectParseFailure(index.file('mod.py'), 'mod.py', DEEP, 'python');
-    expect(importOf(index.file('a.py'), 'mod')?.status).toBe('unknown');
+    const failedImport = importOf(index.file('a.py'), 'mod')!;
+    expect(failedImport.status).toBe('resolved');
+    expect(failedImport.resolved).toBe('mod.py');
+    expect(failedImport.names?.some((name) => name.definedIn !== undefined), 'no name is proven through the failed file').toBe(false);
     expect(callNamed(index.file('a.py'), 'f')).toMatchObject({ evidence: 'name-only' });
     expect(callNamed(index.file('a.py'), 'f').to).toBeUndefined();
 

@@ -1,13 +1,10 @@
 import type { Node, Query } from 'web-tree-sitter';
 
 /**
- * COD-59: what can shadow a TS/JS call, read from the tree the parse already made. One query per grammar captures every
- * function-like scope (`@container`), every value-binding name (`@binding`) and every declaration name, with a named
- * function or class expression's name (`@selfName`) filed under the expression itself. `shadowedCalls` files each
- * capture under its innermost scope in one sweep over start indexes, then checks each call against the scopes open at
- * it; nothing walks up from a call to the root (web-tree-sitter's parent descends from the root, once per call).
+ * COD-59: what can shadow a TS/JS call, read from the parse's tree: one query per grammar captures every scope
+ * (`@container`), value binding (`@binding`) and declaration name (a named expression's as `@selfName`), and one sweep
+ * files each under its innermost scope before checking calls, so nothing walks up to the root.
  */
-
 /** Function-like nodes that open a scope: parameters, locals and declarations inside them shadow the names they bind. */
 const SCOPES = `
 (function_declaration) @container
@@ -36,12 +33,11 @@ const BINDINGS = `
 
 /** A declaration's own name binds around the declaration; a named expression's name inside the expression. */
 const DECLARATIONS = `
-(function_declaration name: (identifier) @declName) @declaration
-(generator_function_declaration name: (identifier) @declName) @declaration
+(_ (function_declaration name: (identifier) @declName) @declaration) @declParent
+(_ (generator_function_declaration name: (identifier) @declName) @declaration) @declParent
 (function_expression name: (identifier) @selfName) @selfContainer
 (generator_function name: (identifier) @selfName) @selfContainer
 `;
-
 /** TS/TSX: typed parameters, classes, enums, namespaces and import aliases; TS parses `using f = x` as an assignment. */
 export const TS_LOCALS = `${SCOPES}${BINDINGS}${DECLARATIONS}
 (internal_module) @container
@@ -76,7 +72,7 @@ interface Scope {
 
 type Item =
   | { start: number; kind: 'scope'; scope: Scope }
-  | { start: number; kind: 'value' | 'declaration'; name: string }
+  | { start: number; kind: 'value' | 'declaration'; name: string; parentEnd?: number }
   | { start: number; kind: 'call'; node: Node; name: string; scopes: Scope[] };
 
 /** Ties at one start index: a scope first (an arrow's own parameter starts with it), then a call, then a name. */
@@ -98,6 +94,7 @@ function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[])
   for (const match of locals.matches(root)) {
     let declaration: Node | undefined;
     let declName: Node | undefined;
+    let declParent: Node | undefined;
     let selfScope: Scope | undefined;
     let selfName: Node | undefined;
     for (const capture of match.captures) {
@@ -109,10 +106,11 @@ function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[])
         items.push({ start: capture.node.startIndex, kind: 'value', name: capture.node.text });
       } else if (capture.name === 'declaration') declaration = capture.node;
       else if (capture.name === 'declName') declName = capture.node;
+      else if (capture.name === 'declParent') declParent = capture.node;
       else if (capture.name === 'selfContainer') selfScope = scopeOf(capture.node);
       else if (capture.name === 'selfName') selfName = capture.node;
     }
-    if (declaration && declName) items.push({ start: declaration.startIndex, kind: 'declaration', name: declName.text });
+    if (declaration && declName) items.push({ start: declaration.startIndex, kind: 'declaration', name: declName.text, parentEnd: declParent?.endIndex });
     if (selfScope && selfName) selfScope.names.add(selfName.text);
   }
   for (const call of calls) items.push({ start: call.node.startIndex, kind: 'call', node: call.node, name: call.name ?? '', scopes: [] });
@@ -122,7 +120,9 @@ function scopeItems(root: Node, locals: Query, calls: readonly ShadowableCall[])
 /** The scope a name belongs to: the innermost open one, or for a declaration's name the one strictly around it. */
 function owner(stack: readonly Scope[], item: Item): Scope | undefined {
   if (item.kind !== 'declaration') return stack.at(-1);
-  return stack.filter((scope) => scope.start < item.start).at(-1);
+  const scope = stack.filter((entry) => entry.start < item.start).at(-1);
+  // A declaration ending with its scope's body (`f` right in `run`) is no shadow: tsc and the same-file lookup agree.
+  return scope?.end === item.parentEnd ? undefined : scope;
 }
 
 /**
