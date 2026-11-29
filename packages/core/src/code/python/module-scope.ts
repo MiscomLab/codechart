@@ -17,7 +17,7 @@ export interface PyBinding {
   built?: string;
 }
 
-const PATTERNS = new Set(['pattern_list', 'tuple_pattern', 'list_pattern', 'tuple', 'list', 'list_splat_pattern', 'as_pattern_target', 'parenthesized_expression']);
+const PATTERNS = new Set(['pattern_list', 'tuple_pattern', 'list_pattern', 'tuple', 'list', 'list_splat_pattern', 'dictionary_splat_pattern', 'as_pattern_target', 'parenthesized_expression']);
 const PARAMETERS = new Set(['default_parameter', 'typed_parameter', 'typed_default_parameter', 'list_splat_pattern', 'dictionary_splat_pattern']);
 
 /** Identifiers a write target binds: `a`, `a, b`, `(a, [b, *c])`. Attributes and subscripts bind no name. */
@@ -32,7 +32,8 @@ function parameterNames(params: Node | null): string[] {
   return (params?.namedChildren ?? []).flatMap((p) => {
     if (!p) return [];
     if (p.type === 'identifier') return [p.text];
-    if (PARAMETERS.has(p.type)) return targets(p.childForFieldName('name') ?? p.namedChildren.find((c) => c?.type === 'identifier'));
+    // A typed splat (`*f: int`, `**f: int`) has no `name` field: the pattern is its first child.
+    if (PARAMETERS.has(p.type)) return targets(p.childForFieldName('name') ?? p.namedChildren[0]);
     return [];
   });
 }
@@ -84,9 +85,10 @@ function walk(w: Walker, node: Node, at: Scope): void {
   const bind = binder(w, at);
   for (const child of node.namedChildren) {
     if (!child) continue;
-    const inner = child.type === 'decorated_definition' ? child.childForFieldName('definition') : child;
+    const decorated = child.type === 'decorated_definition' ? child : undefined;
+    const inner = decorated ? decorated.childForFieldName('definition') : child;
     if (inner?.type === 'function_definition' || inner?.type === 'class_definition') {
-      enterDefinition(w, inner, bind, at);
+      enterDefinition(w, inner, bind, at, decorated);
       continue;
     }
     const imported = w.imports.get(child.id);
@@ -100,17 +102,51 @@ function walk(w: Walker, node: Node, at: Scope): void {
     if (child.type === 'lambda') for (const p of parameterNames(child.childForFieldName('parameters'))) bind(p, 'other');
     if (child.type === 'case_pattern') for (const name of identifiers(child)) bind(name, 'other');
     bindWrites(w, child, bind);
+    bindTypeAlias(child, at, bind);
     walk(w, child, at);
   }
 }
 
-/** A `def` or `class` binds its name here; its parameters and body bind in its own scope. */
-function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope): void {
+/** `type X = …` binds a value only in a function scope: at module level the alias is no export and stays so (G8). */
+function bindTypeAlias(node: Node, at: Scope, bind: Bind): void {
+  if (node.type !== 'type_alias_statement' || !at.isFunction) return;
+  const [alias] = identifiers(node.childForFieldName('left')!);
+  if (alias) bind(alias, 'other');
+}
+
+/** The parts of a def or class evaluated where it is written: its decorators, signature and superclass arguments. */
+function signature(def: Node, decorated: Node | undefined): Node[] {
+  const parts: Node[] = (decorated?.namedChildren ?? []).filter((part): part is Node => !!part && part.id !== def.id);
+  for (const field of ['parameters', 'return_type', 'superclasses']) {
+    const part = def.childForFieldName(field);
+    if (part) parts.push(part);
+  }
+  return parts;
+}
+
+/** A signature is read for its lambdas' parameters only, which bind in the def's own scope; a walrus there is not read. */
+function walkSignature(w: Walker, node: Node, own: string): void {
+  const stack = [node];
+  while (stack.length) {
+    for (const child of stack.pop()!.namedChildren) {
+      if (!child) continue;
+      if (child.type === 'lambda') for (const p of parameterNames(child.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
+      stack.push(child);
+    }
+  }
+}
+
+/**
+ * A `def` or `class` binds its name here; its parameters and body bind in its own scope. Its decorators, signature and
+ * (for a class) superclass arguments are read for a lambda's parameters only, which bind in the def's own scope.
+ */
+function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?: Node): void {
   const name = def.childForFieldName('name')?.text;
   if (name) bind(name, 'def');
   const own = w.scopeOf(def);
   const fn = def.type === 'function_definition';
   if (fn) for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
+  for (const part of signature(def, decorated)) walkSignature(w, part, own);
   const body = def.childForFieldName('body');
   if (!body) return;
   const outer = at.isFunction ? [at.scope, ...at.outer] : at.outer;

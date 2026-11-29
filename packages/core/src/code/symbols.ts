@@ -1,4 +1,4 @@
-import type { Node, Query, Tree } from 'web-tree-sitter';
+import type { Node, Query, QueryMatch, Tree } from 'web-tree-sitter';
 import type { Grammar } from './languages.js';
 import { SYMBOL_KINDS, symbolId, type CodeSymbol, type CodeRange, type SymbolKind } from './model.js';
 import { errorNodes, nodeRange, touches } from './tree.js';
@@ -36,10 +36,10 @@ function pythonMethod(node: Node): boolean {
   return inner.parent?.type === 'block' && inner.parent.parent?.type === 'class_definition';
 }
 
-function definitions(tree: Tree, tags: Query, grammar: Grammar | 'bash'): Omit<Def, 'path' | 'broken'>[] {
+function definitions(tree: Tree, tags: Query, grammar: Grammar | 'bash', matches?: readonly QueryMatch[]): Omit<Def, 'path' | 'broken'>[] {
   const seen = new Set<number>();
   const defs: Omit<Def, 'path' | 'broken'>[] = [];
-  for (const match of tags.matches(tree.rootNode)) {
+  for (const match of matches ?? tags.matches(tree.rootNode)) {
     const def = match.captures.find((c) => c.name.startsWith('definition.'));
     const name = match.captures.find((c) => c.name === 'name');
     const kind = def?.name.slice('definition.'.length);
@@ -90,12 +90,12 @@ function definitionRange(grammar: Grammar | 'bash', node: Node, kind: SymbolKind
  * The definitions `tags` finds in `tree`, as symbols of `file`.
  * Overload signatures merge into the implementation that follows in the same scope; any other repeated identity gets `~n`.
  */
-export function extractSymbols(file: string, tree: Tree, tags: Query, grammar: Grammar | 'bash'): Extracted {
+export function extractSymbols(file: string, tree: Tree, tags: Query, grammar: Grammar | 'bash', matches?: readonly QueryMatch[]): Extracted {
   const errors = tree.rootNode.hasError ? errorNodes(tree.rootNode) : [];
   const symbols: CodeSymbol[] = [];
   const broken = new Set<string>();
   const byId = new Map<string, { symbol: CodeSymbol; signature: boolean; scope: number | undefined; count: number }>();
-  for (const def of nest(definitions(tree, tags, grammar), errors)) {
+  for (const def of nest(definitions(tree, tags, grammar, matches), errors)) {
     const base = symbolId(file, def.path, def.kind);
     const prev = byId.get(base);
     if (prev?.signature && prev.scope === scopeOf(def.node)) {

@@ -1,13 +1,13 @@
 import type { CodeRef, Import, ImportedName } from '../model.js';
-import type { ParsedFile } from '../parse.js';
-import { resolveCalls } from './calls.js';
+import { errorMessage, unlink, withoutLinkFailure, type ParsedFile } from '../parse.js';
+import { nameOnly, resolveCalls } from './calls.js';
 import type { Resolver } from './resolver.js';
 import { createTracer, submoduleIn, type Tracer } from './trace.js';
 
 const allPaths = (files: readonly ParsedFile[]): Set<string> => new Set(files.map((f) => f.file.path));
 
-/** A file's imports and references with their current resolution and no evidence from an earlier link pass. */
-function withResolvedImports(parsed: ParsedFile, resolver: Resolver): ParsedFile {
+/** A file's imports and references resolved against the snapshot; throws whatever the resolver throws. */
+function resolveFileImports(parsed: ParsedFile, resolver: Resolver): ParsedFile {
   const context = { sysPathEdited: parsed.sysPathEdited ?? false };
   return {
     ...parsed,
@@ -31,6 +31,18 @@ function withResolvedImports(parsed: ParsedFile, resolver: Resolver): ParsedFile
       return imp;
     }),
   };
+}
+
+/** A file's imports and references with their current resolution and no evidence from an earlier link pass. */
+function withResolvedImports(parsed: ParsedFile, resolver: Resolver): ParsedFile {
+  // A failure from an earlier link pass is this pass's to prove again; a parse failure stays.
+  const clean = withoutLinkFailure(parsed);
+  try {
+    return resolveFileImports(clean, resolver);
+  } catch (error) {
+    // Containment (COD-59): a throw leaves the file's imports and references unlinked, so no stale resolution survives.
+    return { ...clean, ...unlink(clean), failed: { stage: 'link', message: errorMessage(error) } };
+  }
 }
 
 /** Resolves import and reference paths in `only` (all files by default) without parsing; the next pass proves `definedIn`. */
@@ -74,12 +86,20 @@ export function linkResolved(files: readonly ParsedFile[], pass: LinkPass): Pars
   const after = new Map(map);
   for (const path of pass.definitions ?? []) {
     const parsed = map.get(path);
-    if (parsed) after.set(path, { ...parsed, imports: parsed.imports.map((imp) => withDefinitions(imp, trace, map)) });
+    if (!parsed) continue;
+    try {
+      after.set(path, { ...parsed, imports: parsed.imports.map((imp) => withDefinitions(imp, trace, map)) });
+    } catch (error) {
+      // Containment (COD-59): the failing file is listed unlinked; proofs other files computed this pass stay.
+      after.set(path, { ...parsed, ...unlink(parsed), failed: { stage: 'link' as const, message: errorMessage(error) } });
+    }
   }
-  for (const [path, calls] of resolveCalls(after, pass.calls ?? new Set(), trace)) {
+  for (const [path, resolved] of resolveCalls(after, pass.calls ?? new Set(), trace)) {
     const parsed = after.get(path);
-    if (parsed) after.set(path, { ...parsed, calls });
+    if (parsed) after.set(path, { ...parsed, ...resolved });
   }
+  // Containment (COD-59): a file that failed anywhere in this pass is unproven, so it is unlinked and names its calls only.
+  for (const [path, parsed] of after) if (parsed.failed?.stage === 'link') after.set(path, { ...parsed, ...unlink(parsed), calls: parsed.calls.map(nameOnly) });
   return files.map((f) => after.get(f.file.path)!);
 }
 

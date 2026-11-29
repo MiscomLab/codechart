@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Language, Parser, Query } from 'web-tree-sitter';
 import { GRAMMAR_ASSETS, VENDORED_ASSETS, type GrammarAsset } from './grammar-assets.js';
 import { IMPORTS_QUERY } from './imports.js';
+import { JS_LOCALS, TS_LOCALS } from './js-locals.js';
 import type { EntityGrammar, Grammar, PatternGrammar } from './languages.js';
 import { PYTHON_IMPORTS_QUERY } from './python/imports.js';
 
@@ -114,7 +115,9 @@ async function open(grammar: Grammar | EntityGrammar) {
 /** The grammar, loaded once per process. */
 export const loadGrammar = once(async (grammar: Grammar): Promise<LoadedGrammar> => {
   const { parser, query } = await open(grammar);
-  return { parser, tags: query(tagsSource(grammar)), imports: query(IMPORTS[grammar]) };
+  // The locals patterns ride the tags query: one tree pass, and symbols and calls read the same matches.
+  const locals = grammar === 'python' ? '' : grammar === 'javascript' ? JS_LOCALS : TS_LOCALS;
+  return { parser, tags: query(tagsSource(grammar) + locals), imports: query(IMPORTS[grammar]) };
 });
 
 /** A grammar of a language without imports: a parser, and for Bash the query its functions are read with. */

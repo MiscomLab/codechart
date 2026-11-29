@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parseCode, type ParsedFile } from './parse.js';
+import type { ParsedFile } from './parse.js';
 import type { PatternSets } from './patterns.js';
-import { listCodeFiles, parseFiles, readCodeFile } from './repo.js';
+import { listCodeFiles, parseContained, parseFiles, readCodeFile } from './repo.js';
 import { buildReverse, importerClosure, nameUsers, namesOf, Probes, type ReverseIndex } from './reverse.js';
 import { linkResolved, resolveImports } from './resolve/link.js';
 import { pythonProbeKeys } from './resolve/python.js';
@@ -22,7 +22,7 @@ export interface CodeUpdate {
   changed: string[];
   /** Changed files parsed again: one file on the live path, more in bulk. */
   parsed: string[];
-  /** Files outside `parsed` whose imports or calls changed through the ripple. */
+  /** Files outside `parsed` whose imports, calls or link failure changed through the ripple. */
   relinked: string[];
   /** Files that left the repo or became unreadable. */
   removed: string[];
@@ -106,7 +106,7 @@ const sameImports = (a: readonly ParsedFile['imports'][number][], b: readonly Pa
   isDeepStrictEqual(a.map(importShape), b.map(importShape));
 
 const sameLinks = (a: ParsedFile | undefined, b: ParsedFile | undefined): boolean =>
-  !!a && !!b && isDeepStrictEqual(a.imports, b.imports) && isDeepStrictEqual(a.calls, b.calls) && isDeepStrictEqual(a.refs, b.refs);
+  !!a && !!b && isDeepStrictEqual(a.imports, b.imports) && isDeepStrictEqual(a.calls, b.calls) && isDeepStrictEqual(a.refs, b.refs) && isDeepStrictEqual(a.failed, b.failed);
 
 /** What other files can observe: the symbol identities, export bindings and whether the export list is complete. */
 const surface = (parsed: ParsedFile): string =>
@@ -205,7 +205,7 @@ class Index implements CodeIndex {
         continue;
       }
       if (before.get(path)?.file.hash === hashOf(text)) continue;
-      const parsed = await parseCode(path, text, before.get(path), { patterns: this.patterns });
+      const parsed = await parseContained(path, text, before.get(path), this.patterns);
       if (!parsed) continue;
       next.set(path, parsed);
       update.parsed.add(path);
@@ -222,12 +222,14 @@ class Index implements CodeIndex {
   ): CodeUpdate {
     const { resolver, recorded, config } = recordingResolver(this.root, listed);
     const configChanged = [...update.changed].some((path) => CONFIG_FILE.test(path) || this.configDeps.has(path));
-    const imports = this.importCandidates(update, configChanged, next);
+    // A file that failed linking is re-linked every update, so a fix in another file can restore it.
+    const failedLinks = [...next.values()].filter((parsed) => parsed.failed?.stage === 'link').map((parsed) => parsed.file.path);
+    const imports = new Set([...this.importCandidates(update, configChanged, next), ...failedLinks]);
     const resolved = resolveImports([...next.values()], resolver, imports);
     const importChanged = this.importChanged(resolved, before, imports);
     const affected = this.affected(before, next, update.changed, importChanged);
     const definitions = new Set([...imports, ...affected]);
-    const linked = linkResolved(resolved, { definitions, calls: affected });
+    const linked = linkResolved(resolved, { definitions, calls: new Set([...affected, ...failedLinks]) });
     const after = new Map(linked.map((f) => [f.file.path, f]));
     const touched = new Set([...affected, ...definitions]);
     const relinked = sorted([...touched].filter((path) => !update.parsed.has(path) && next.has(path) && !sameLinks(before.get(path), after.get(path))));
