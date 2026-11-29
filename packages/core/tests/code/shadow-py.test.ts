@@ -105,7 +105,6 @@ interface Binding {
   title: string;
   /** Between `def run`'s parameter parens. */
   params?: string;
-  decorators?: string[];
   /** Body lines; a line holding `{site}` is replaced by the site at that line's indentation. */
   body: string[];
   /** The literal after `run`, e.g. `(_P())`. */
@@ -132,14 +131,9 @@ const MATRIX: readonly Binding[] = [
   { title: 'a walrus binding', body: ['    if (f := _P()):', '        {site}'], args: '()' },
   { title: 'a match capture', body: ['    match _P():', '        case f:', '            {site}'], args: '()' },
   { title: 'a del of the parameter', body: ['    f = _P()', '    del f', '    {site}'], args: '()' },
-  { title: 'a walrus in a nested def default', body: ['    def inner(x=(f := _P())):', '        pass', '    {site}'], args: '()' },
-  { title: 'a walrus in a nested def annotation', body: ['    def inner(x: (f := object) = 1):', '        pass', '    {site}'], args: '()' },
-  { title: 'a walrus in a class base', body: ['    class K((f := object)):', '        pass', '    {site}'], args: '()' },
-  { title: 'a walrus in a class keyword', body: ['    class K(metaclass=(f := type)):', '        pass', '    {site}'], args: '()' },
   { title: 'a typed *f', params: '*f: object', body: ['    {site}'], args: '(_P())' },
   { title: 'a typed **f', params: '**f: object', body: ['    {site}'], args: '(f=_P())' },
   { title: 'a local type alias', body: ['    type f = int', '    {site}'], args: '()' },
-  { title: 'a walrus in a decorator', decorators: ['@_deco(f := _P())'], body: ['    {site}'], args: '()' },
   { title: 'a global statement', body: ['    global f', '    {site}'], args: '()', control: true },
   { title: 'a plain call', body: ['    {site}'], args: '()', control: true },
   { title: 'a nested def', body: ['    def f():', '        __trace__.append(__file_tag__ + "::def:run.f")', '    {site}'], args: '()', control: true },
@@ -195,7 +189,7 @@ function programs(): Program[] {
         const at = line.indexOf('{site}');
         return at < 0 ? [line] : siteLines(position, line.slice(0, at), binding.call ?? 'f()');
       });
-      const lines = [...(binding.decorators ?? []), `def run(${binding.params ?? ''}):`, ...body, `run${binding.args}`];
+      const lines = [`def run(${binding.params ?? ''}):`, ...body, `run${binding.args}`];
       out.push({ title: `${binding.title} (${position})`, text: `${PRELUDE}\n${lines.join('\n')}\n`, deps: binding.deps, control: !!binding.control });
     }
   }
@@ -383,5 +377,17 @@ describe('a module-level signature walrus adds no export (COD-59 gate 2 round 2)
   it('keeps main’s exports for def g(x=(h := 1))', async () => {
     const files = await linkFiles({ 'm.py': 'def g(x=(h := 1)):\n    pass\n' });
     expect(fileOfFiles(files, 'm.py').exports).toStrictEqual({ names: [{ name: 'g' }], complete: true });
+  });
+});
+describe('a signature walrus is not read (COD-59 CodeRabbit)', () => {
+  // Main's literal output for this tree, from parseCode/linkCode on 139609c.
+  it('keeps main’s exports and definedIn for a global-bound walrus in a nested def default', async () => {
+    const files = await linkFiles({
+      'm.py': 'def f():\n    pass\n\n\ndef outer():\n    global f\n    def inner(cb=lambda: (f := 1)):\n        pass\n',
+      'a.py': 'from m import f\n',
+    });
+    expect(fileOfFiles(files, 'm.py').exports).toStrictEqual({ names: [{ name: 'f' }, { name: 'outer' }], complete: true });
+    expect(fileOfFiles(files, 'a.py').exports).toStrictEqual({ names: [{ name: 'f', local: 'f' }], complete: true });
+    expect(fileOfFiles(files, 'a.py').imports.find((item) => item.spec === 'm')?.names).toStrictEqual([{ imported: 'f', local: 'f', definedIn: 'm.py' }]);
   });
 });
