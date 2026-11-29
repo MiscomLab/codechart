@@ -22,7 +22,7 @@ export interface CodeUpdate {
   changed: string[];
   /** Changed files parsed again: one file on the live path, more in bulk. */
   parsed: string[];
-  /** Files outside `parsed` whose imports or calls changed through the ripple. */
+  /** Files outside `parsed` whose imports, calls or link failure changed through the ripple. */
   relinked: string[];
   /** Files that left the repo or became unreadable. */
   removed: string[];
