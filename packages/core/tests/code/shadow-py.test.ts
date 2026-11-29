@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { CallRef } from '../../src/code/model.js';
+import { openCodeIndex } from '../../src/code/code-index.js';
 import { parseCode } from '../../src/code/parse.js';
 import { linkCode } from '../../src/code/resolve/link.js';
 import { createResolver } from '../../src/code/resolve/resolver.js';
@@ -450,4 +451,65 @@ describe('a PEP 696 default binds no name (COD-59 gate 2 round 3)', () => {
     const edited = (await parseCode('a.py', after, first))!;
     expect(callsNamed(link([edited, mFile], { 'a.py': after, 'm.py': m }), 'join', 'a.py')[0]).toMatchObject({ to: 'm.py::join::function', evidence: 'resolved' });
   });
+});
+
+describe('PEP 696 defaults: every parameter name binds, no default value does (COD-59 gate 2 round 4)', () => {
+  const DEFS = [
+    'def f():', '    return 1', '', 'def U():', '    return 2', '', 'def int():', '    return 3', '',
+    'def T():', '    return 4', '', 'def Ts():', '    return 5', '', 'def V():', '    return 6', '',
+    'def Other():', '    return 7', '', 'def C():', '    return 8', '', 'def A():', '    return 9', '',
+    'def B():', '    return 10', '', 'def Base():', '    return 11', '',
+  ].join('\n');
+  const program = (form: string, calls: readonly string[]): string =>
+    `${DEFS}\ndef run${form}():\n    def inner():\n${calls.map((call) => `        return ${call}()`).join('\n')}\n`;
+
+  const CASES: readonly { title: string; form: string; calls: readonly [string, boolean][] }[] = [
+    { title: '[f, U = int]', form: '[f, U = int]', calls: [['f', false]] },
+    { title: '[U = int, f]', form: '[U = int, f]', calls: [['f', false]] },
+    { title: '[*f, U = int]', form: '[*f, U = int]', calls: [['f', false]] },
+    { title: '[f: int, U = int]', form: '[f: int, U = int]', calls: [['f', false]] },
+    { title: '[T: object = Other]', form: '[T: object = Other]', calls: [['T', false], ['Other', true]] },
+    { title: '[*Ts = int]', form: '[*Ts = int]', calls: [['Ts', false], ['int', true]] },
+    { title: '[T, U = int]', form: '[T, U = int]', calls: [['T', false]] },
+    { title: '[T = int, U]', form: '[T = int, U]', calls: [['U', false]] },
+    { title: '[T, U = int, V]', form: '[T, U = int, V]', calls: [['T', false], ['V', false]] },
+    { title: '[T: Base, U = Other]', form: '[T: Base, U = Other]', calls: [['T', false], ['Other', true]] },
+    { title: '[*Ts, T = int]', form: '[*Ts, T = int]', calls: [['Ts', false]] },
+    { title: '[T: (A, B) = C]', form: '[T: (A, B) = C]', calls: [['T', false], ['C', true]] },
+  ];
+
+  const expectCalls = (files: LinkedFiles, calls: readonly [string, boolean][]): void => {
+    for (const [name, arrow] of calls) {
+      const call = callsNamed(files, name, 'a.py')[0]!;
+      expect({ name, evidence: call.evidence, to: call.to }).toEqual({ name, evidence: arrow ? 'resolved' : 'name-only', to: arrow ? `a.py::${name}::function` : undefined });
+    }
+  };
+
+  const edit = async (form: string, calls: readonly string[]): Promise<LinkedFiles> => {
+    const first = (await parseCode('a.py', program('', calls)))!;
+    const edited = (await parseCode('a.py', program(form, calls), first))!;
+    return new Map(linkCode([edited], createResolver(['a.py'], () => program(form, calls))).map((file) => [file.file.path, file]));
+  };
+
+  for (const c of CASES) {
+    it(c.title, async () => {
+      expectCalls(await edit(c.form, c.calls.map(([name]) => name)), c.calls);
+    });
+  }
+
+  for (const c of [CASES[0]!, CASES[4]!]) {
+    it(`${c.title} through openCodeIndex.update`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'codechart-pep696-'));
+      try {
+        execFileSync('git', ['init', '-q'], { cwd: dir });
+        writeFileSync(join(dir, 'a.py'), program('', c.calls.map(([name]) => name)));
+        const index = await openCodeIndex(dir);
+        writeFileSync(join(dir, 'a.py'), program(c.form, c.calls.map(([name]) => name)));
+        await index.update(['a.py']);
+        expectCalls(new Map(index.files.map((file) => [file.file.path, file])), c.calls);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });

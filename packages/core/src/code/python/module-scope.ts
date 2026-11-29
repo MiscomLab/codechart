@@ -151,9 +151,9 @@ function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?
   const fn = def.type === 'function_definition';
   if (fn) {
     for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
-    const parameters = def.childForFieldName('type_parameters');
-    const names = parameters?.namedChildren.flatMap((t) => (t && (!parameters.namedChildren.some((c) => c?.type === 'ERROR') || t.type === 'ERROR') ? identifiers(t).slice(0, 1) : []));
-    for (const name of names ?? []) w.out.push({ scope: own, name, kind: 'other' });
+    const children = def.childForFieldName('type_parameters')?.namedChildren ?? [];
+    const names = children.flatMap((t, i) => (t && !t.text.startsWith('=') && !children[i - 1]?.text.endsWith('=') ? identifiers(t).slice(0, 1) : []));
+    for (const name of names) w.out.push({ scope: own, name, kind: 'other' });
   }
   for (const part of signature(def, decorated)) walkSignature(w, part, at, own, bind);
   const body = def.childForFieldName('body');
