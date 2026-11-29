@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { CallRef } from '../../src/code/model.js';
 import { parseCode } from '../../src/code/parse.js';
+import { linkCode } from '../../src/code/resolve/link.js';
+import { createResolver } from '../../src/code/resolve/resolver.js';
 import { callsNamed, fileOfFiles, linkFiles, type LinkedFiles } from './scope-helpers.js';
 
 /**
@@ -422,5 +424,30 @@ describe('a module-level signature walrus adds no export (COD-59 gate 2 round 2)
   it('keeps main’s exports for def g(x=(h := 1))', async () => {
     const files = await linkFiles({ 'm.py': 'def g(x=(h := 1)):\n    pass\n' });
     expect(fileOfFiles(files, 'm.py').exports).toStrictEqual({ names: [{ name: 'g' }], complete: true });
+  });
+});
+
+describe('a PEP 696 default binds no name (COD-59 gate 2 round 3)', () => {
+  const link = (parsed: NonNullable<Awaited<ReturnType<typeof parseCode>>>[], tree: Record<string, string>): LinkedFiles =>
+    new Map(linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path])).map((file) => [file.file.path, file]));
+
+  it('keeps the module arrow for Base after [T = Base] is added to run', async () => {
+    const before = 'def Base():\n    return "m"\n\n\ndef run():\n    def inner():\n        return Base()\n';
+    const after = 'def Base():\n    return "m"\n\n\ndef run[T = Base]():\n    def inner():\n        return Base()\n';
+    const first = (await parseCode('a.py', before))!;
+    expect(callsNamed(link([first], { 'a.py': before }), 'Base', 'a.py')[0]).toMatchObject({ to: 'a.py::Base::function' });
+    const edited = (await parseCode('a.py', after, first))!;
+    expect(callsNamed(link([edited], { 'a.py': after }), 'Base', 'a.py')[0]).toMatchObject({ to: 'a.py::Base::function', evidence: 'resolved' });
+  });
+
+  it('keeps the m.join arrow after [T = m.Base]', async () => {
+    const m = 'class Base:\n    pass\n\n\ndef join(x):\n    return x\n';
+    const before = 'import m\n\n\ndef run():\n    def inner():\n        return m.join("a")\n';
+    const after = 'import m\n\n\ndef run[T = m.Base]():\n    def inner():\n        return m.join("a")\n';
+    const mFile = (await parseCode('m.py', m))!;
+    const first = (await parseCode('a.py', before))!;
+    expect(callsNamed(link([first, mFile], { 'a.py': before, 'm.py': m }), 'join', 'a.py')[0]).toMatchObject({ to: 'm.py::join::function' });
+    const edited = (await parseCode('a.py', after, first))!;
+    expect(callsNamed(link([edited, mFile], { 'a.py': after, 'm.py': m }), 'join', 'a.py')[0]).toMatchObject({ to: 'm.py::join::function', evidence: 'resolved' });
   });
 });

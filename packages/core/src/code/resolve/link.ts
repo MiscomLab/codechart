@@ -90,10 +90,8 @@ export function linkResolved(files: readonly ParsedFile[], pass: LinkPass): Pars
     try {
       after.set(path, { ...parsed, imports: parsed.imports.map((imp) => withDefinitions(imp, trace, map)) });
     } catch (error) {
-      // Containment (COD-59): a failure unlinks the file at once, so later traces this pass cannot follow its imports.
-      const failed = { ...parsed, ...unlink(parsed), failed: { stage: 'link' as const, message: errorMessage(error) } };
-      map.set(path, failed);
-      after.set(path, failed);
+      // Containment (COD-59): the failing file is listed unlinked; proofs other files computed this pass stay.
+      after.set(path, { ...parsed, ...unlink(parsed), failed: { stage: 'link' as const, message: errorMessage(error) } });
     }
   }
   for (const [path, resolved] of resolveCalls(after, pass.calls ?? new Set(), trace)) {
