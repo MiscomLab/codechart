@@ -264,4 +264,28 @@ describe('gate 2: binding forms the body exemption must not swallow', () => {
     expect({ evidence: call.evidence, to: call.to }).toEqual({ evidence: 'name-only', to: undefined });
     expect(shadowedOf(call)).toBe(true);
   });
+
+  // A compound write or an update replaces a function-valued local as a plain write does: node shows the value is no
+  // longer the function, so the body exemption must not keep the arrow to it.
+  const REPLACED: readonly { write: string; after: string }[] = [
+    { write: 'f += 1', after: 'string' },
+    { write: 'f -= 1', after: 'number' },
+    { write: 'f++', after: 'number' },
+    { write: '--f', after: 'number' },
+    { write: 'f &&= 1', after: 'number' },
+    { write: 'f ||= 1', after: 'function' },
+    { write: 'f ??= 1', after: 'function' },
+  ];
+  for (const { write, after } of REPLACED) {
+    for (const path of ['a.ts', 'a.js']) {
+      it(`a function-valued local written by \`${write}\` is a binding, not its symbol (${path})`, async () => {
+        const source = `function run() { let f = () => 1; ${write}; return typeof f; }\nconsole.log(run());\n`;
+        expect(execFileSync(process.execPath, ['-e', source], { encoding: 'utf8' }).trim()).toBe(after);
+        const repo = await link({ [path]: `${TS_F}function run() { let f = () => 1; ${write}; f(); }\n` });
+        const call = callOf(repo, 'f', undefined, path);
+        expect({ evidence: call.evidence, to: call.to }).toEqual({ evidence: 'name-only', to: undefined });
+        expect(shadowedOf(call)).toBe(true);
+      });
+    }
+  }
 });

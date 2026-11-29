@@ -9,6 +9,7 @@ const BINDINGS = `
 (arrow_function parameter: (identifier) @binding) (variable_declarator name: (identifier) @binding) (assignment_expression left: (identifier) @binding)
 (catch_clause parameter: (identifier) @binding) (for_in_statement left: (identifier) @binding) (shorthand_property_identifier_pattern) @binding
 (pair_pattern value: (identifier) @binding) (array_pattern (identifier) @binding) (rest_pattern (identifier) @binding) (assignment_pattern left: (identifier) @binding)
+(augmented_assignment_expression left: (identifier) @binding) (update_expression argument: (identifier) @binding)
 `;
 /** A declaration's own name binds around the declaration; a named expression's name inside the expression. */
 const DECLARATIONS = `
