@@ -141,20 +141,14 @@ function walkSignature(w: Walker, node: Node, at: Scope, own: string, bind: Bind
 
 /**
  * A `def` or `class` binds its name here; its parameters and body bind in its own scope. Its decorators, signature and
- * (for a class) superclass arguments run in the enclosing scope: a walrus there binds there, as CPython does. A def's
- * PEP 695 type parameters bind in its own scope.
+ * (for a class) superclass arguments run in the enclosing scope: a walrus there binds there, as CPython does.
  */
 function enterDefinition(w: Walker, def: Node, bind: Bind, at: Scope, decorated?: Node): void {
   const name = def.childForFieldName('name')?.text;
   if (name) bind(name, 'def');
   const own = w.scopeOf(def);
   const fn = def.type === 'function_definition';
-  if (fn) {
-    for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
-    const children = def.childForFieldName('type_parameters')?.namedChildren ?? [];
-    const names = children.flatMap((t, i) => (t && !t.text.startsWith('=') && !children[i - 1]?.text.endsWith('=') ? identifiers(t).slice(0, 1) : []));
-    for (const name of names) w.out.push({ scope: own, name, kind: 'other' });
-  }
+  if (fn) for (const p of parameterNames(def.childForFieldName('parameters'))) w.out.push({ scope: own, name: p, kind: 'other' });
   for (const part of signature(def, decorated)) walkSignature(w, part, at, own, bind);
   const body = def.childForFieldName('body');
   if (!body) return;

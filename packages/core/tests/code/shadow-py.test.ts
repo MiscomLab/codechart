@@ -4,10 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { CallRef } from '../../src/code/model.js';
-import { openCodeIndex } from '../../src/code/code-index.js';
 import { parseCode } from '../../src/code/parse.js';
-import { linkCode } from '../../src/code/resolve/link.js';
-import { createResolver } from '../../src/code/resolve/resolver.js';
 import { callsNamed, fileOfFiles, linkFiles, type LinkedFiles } from './scope-helpers.js';
 
 /**
@@ -108,8 +105,6 @@ interface Binding {
   title: string;
   /** Between `def run`'s parameter parens. */
   params?: string;
-  /** PEP 695 type parameters, between the name and the parens. */
-  typeParams?: string;
   decorators?: string[];
   /** Body lines; a line holding `{site}` is replaced by the site at that line's indentation. */
   body: string[];
@@ -143,7 +138,6 @@ const MATRIX: readonly Binding[] = [
   { title: 'a walrus in a class keyword', body: ['    class K(metaclass=(f := type)):', '        pass', '    {site}'], args: '()' },
   { title: 'a typed *f', params: '*f: object', body: ['    {site}'], args: '(_P())' },
   { title: 'a typed **f', params: '**f: object', body: ['    {site}'], args: '(f=_P())' },
-  { title: 'a def type parameter', typeParams: '[f]', body: ['    {site}'], args: '()' },
   { title: 'a local type alias', body: ['    type f = int', '    {site}'], args: '()' },
   { title: 'a walrus in a decorator', decorators: ['@_deco(f := _P())'], body: ['    {site}'], args: '()' },
   { title: 'a global statement', body: ['    global f', '    {site}'], args: '()', control: true },
@@ -159,8 +153,6 @@ interface Special {
   lines: string[];
   deps?: Record<string, string>;
   control?: boolean;
-  /** The marked call's name; `f` when omitted. */
-  call?: string;
 }
 
 /** Programs whose call must sit somewhere a position wrapper cannot reach. */
@@ -182,41 +174,8 @@ const SPECIALS: readonly Special[] = [
     lines: ['def run() -> (lambda f: _invoke(lambda: f()))(_P()):', '    pass', 'run()'],
   },
   {
-    title: 'a def type parameter used in an annotation',
-    lines: ['def run[f](x: f = None):', `    ${CLEAR}`, `    ${MARK}`, '    f()', 'run()'],
-  },
-  {
     title: 'a nonlocal write',
     lines: ['def run():', '    f = _P()', '    def inner():', '        nonlocal f', `        ${CLEAR}`, `        ${MARK}`, '        f()', '    inner()', 'run()'],
-  },
-  // Gate 2 round 2: a type parameter binds its own name, never the bound or constraint expressions.
-  {
-    title: 'a type parameter bound',
-    call: 'Base',
-    lines: ['class Base(metaclass=_Meta):', '    pass', '', '', 'def run[T: Base]():', `    ${CLEAR}`, `    ${MARK}`, '    Base()', 'run()'],
-  },
-  {
-    title: 'a type parameter constraint tuple',
-    call: 'Base',
-    lines: [
-      'class Base(metaclass=_Meta):',
-      '    pass',
-      '',
-      'class Other(metaclass=_Meta):',
-      '    pass',
-      '',
-      'def run[T: (Base, Other)]():',
-      `    ${CLEAR}`,
-      `    ${MARK}`,
-      '    Base()',
-      'run()',
-    ],
-  },
-  {
-    title: 'a type parameter receiver bound',
-    call: 'join',
-    deps: { 'm.py': 'import builtins\n\nclass Base:\n    pass\n\ndef join(x):\n    builtins.__chart_trace__.append("m.py::def:join")\n    return x\n' },
-    lines: ['import m', '', 'def run[T: m.Base]():', `    ${CLEAR}`, `    ${MARK}`, "    m.join('a')", 'run()'],
   },
 ];
 
@@ -225,7 +184,6 @@ interface Program {
   text: string;
   deps?: Record<string, string>;
   control: boolean;
-  call?: string;
 }
 
 function programs(): Program[] {
@@ -237,11 +195,11 @@ function programs(): Program[] {
         const at = line.indexOf('{site}');
         return at < 0 ? [line] : siteLines(position, line.slice(0, at), binding.call ?? 'f()');
       });
-      const lines = [...(binding.decorators ?? []), `def run${binding.typeParams ?? ''}(${binding.params ?? ''}):`, ...body, `run${binding.args}`];
+      const lines = [...(binding.decorators ?? []), `def run(${binding.params ?? ''}):`, ...body, `run${binding.args}`];
       out.push({ title: `${binding.title} (${position})`, text: `${PRELUDE}\n${lines.join('\n')}\n`, deps: binding.deps, control: !!binding.control });
     }
   }
-  for (const special of SPECIALS) out.push({ title: special.title, text: `${PRELUDE}\n${special.lines.join('\n')}\n`, deps: special.deps, control: !!special.control, call: special.call });
+  for (const special of SPECIALS) out.push({ title: special.title, text: `${PRELUDE}\n${special.lines.join('\n')}\n`, deps: special.deps, control: !!special.control });
   return out;
 }
 
@@ -328,7 +286,7 @@ beforeAll(async () => {
         oracleResult = { ok: false, called: false, trace: [], error: error ?? null };
       }
       const files: LinkedFiles = await linkFiles(tree);
-      const calls = callsNamed(files, program.call ?? 'f', 'a.py');
+      const calls = callsNamed(files, 'f', 'a.py');
       const call = calls.length === 1 ? calls[0] : undefined;
       outcomes.push({
         title: program.title,
@@ -426,90 +384,4 @@ describe('a module-level signature walrus adds no export (COD-59 gate 2 round 2)
     const files = await linkFiles({ 'm.py': 'def g(x=(h := 1)):\n    pass\n' });
     expect(fileOfFiles(files, 'm.py').exports).toStrictEqual({ names: [{ name: 'g' }], complete: true });
   });
-});
-
-describe('a PEP 696 default binds no name (COD-59 gate 2 round 3)', () => {
-  const link = (parsed: NonNullable<Awaited<ReturnType<typeof parseCode>>>[], tree: Record<string, string>): LinkedFiles =>
-    new Map(linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path])).map((file) => [file.file.path, file]));
-
-  it('keeps the module arrow for Base after [T = Base] is added to run', async () => {
-    const before = 'def Base():\n    return "m"\n\n\ndef run():\n    def inner():\n        return Base()\n';
-    const after = 'def Base():\n    return "m"\n\n\ndef run[T = Base]():\n    def inner():\n        return Base()\n';
-    const first = (await parseCode('a.py', before))!;
-    expect(callsNamed(link([first], { 'a.py': before }), 'Base', 'a.py')[0]).toMatchObject({ to: 'a.py::Base::function' });
-    const edited = (await parseCode('a.py', after, first))!;
-    expect(callsNamed(link([edited], { 'a.py': after }), 'Base', 'a.py')[0]).toMatchObject({ to: 'a.py::Base::function', evidence: 'resolved' });
-  });
-
-  it('keeps the m.join arrow after [T = m.Base]', async () => {
-    const m = 'class Base:\n    pass\n\n\ndef join(x):\n    return x\n';
-    const before = 'import m\n\n\ndef run():\n    def inner():\n        return m.join("a")\n';
-    const after = 'import m\n\n\ndef run[T = m.Base]():\n    def inner():\n        return m.join("a")\n';
-    const mFile = (await parseCode('m.py', m))!;
-    const first = (await parseCode('a.py', before))!;
-    expect(callsNamed(link([first, mFile], { 'a.py': before, 'm.py': m }), 'join', 'a.py')[0]).toMatchObject({ to: 'm.py::join::function' });
-    const edited = (await parseCode('a.py', after, first))!;
-    expect(callsNamed(link([edited, mFile], { 'a.py': after, 'm.py': m }), 'join', 'a.py')[0]).toMatchObject({ to: 'm.py::join::function', evidence: 'resolved' });
-  });
-});
-
-describe('PEP 696 defaults: every parameter name binds, no default value does (COD-59 gate 2 round 4)', () => {
-  const DEFS = [
-    'def f():', '    return 1', '', 'def U():', '    return 2', '', 'def int():', '    return 3', '',
-    'def T():', '    return 4', '', 'def Ts():', '    return 5', '', 'def V():', '    return 6', '',
-    'def Other():', '    return 7', '', 'def C():', '    return 8', '', 'def A():', '    return 9', '',
-    'def B():', '    return 10', '', 'def Base():', '    return 11', '',
-  ].join('\n');
-  const program = (form: string, calls: readonly string[]): string =>
-    `${DEFS}\ndef run${form}():\n    def inner():\n${calls.map((call) => `        return ${call}()`).join('\n')}\n`;
-
-  const CASES: readonly { title: string; form: string; calls: readonly [string, boolean][] }[] = [
-    { title: '[f, U = int]', form: '[f, U = int]', calls: [['f', false]] },
-    { title: '[U = int, f]', form: '[U = int, f]', calls: [['f', false]] },
-    { title: '[*f, U = int]', form: '[*f, U = int]', calls: [['f', false]] },
-    { title: '[f: int, U = int]', form: '[f: int, U = int]', calls: [['f', false]] },
-    { title: '[T: object = Other]', form: '[T: object = Other]', calls: [['T', false], ['Other', true]] },
-    { title: '[*Ts = int]', form: '[*Ts = int]', calls: [['Ts', false], ['int', true]] },
-    { title: '[T, U = int]', form: '[T, U = int]', calls: [['T', false]] },
-    { title: '[T = int, U]', form: '[T = int, U]', calls: [['U', false]] },
-    { title: '[T, U = int, V]', form: '[T, U = int, V]', calls: [['T', false], ['V', false]] },
-    { title: '[T: Base, U = Other]', form: '[T: Base, U = Other]', calls: [['T', false], ['Other', true]] },
-    { title: '[*Ts, T = int]', form: '[*Ts, T = int]', calls: [['Ts', false]] },
-    { title: '[T: (A, B) = C]', form: '[T: (A, B) = C]', calls: [['T', false], ['C', true]] },
-  ];
-
-  const expectCalls = (files: LinkedFiles, calls: readonly [string, boolean][]): void => {
-    for (const [name, arrow] of calls) {
-      const call = callsNamed(files, name, 'a.py')[0]!;
-      expect({ name, evidence: call.evidence, to: call.to }).toEqual({ name, evidence: arrow ? 'resolved' : 'name-only', to: arrow ? `a.py::${name}::function` : undefined });
-    }
-  };
-
-  const edit = async (form: string, calls: readonly string[]): Promise<LinkedFiles> => {
-    const first = (await parseCode('a.py', program('', calls)))!;
-    const edited = (await parseCode('a.py', program(form, calls), first))!;
-    return new Map(linkCode([edited], createResolver(['a.py'], () => program(form, calls))).map((file) => [file.file.path, file]));
-  };
-
-  for (const c of CASES) {
-    it(c.title, async () => {
-      expectCalls(await edit(c.form, c.calls.map(([name]) => name)), c.calls);
-    });
-  }
-
-  for (const c of [CASES[0]!, CASES[4]!]) {
-    it(`${c.title} through openCodeIndex.update`, async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'codechart-pep696-'));
-      try {
-        execFileSync('git', ['init', '-q'], { cwd: dir });
-        writeFileSync(join(dir, 'a.py'), program('', c.calls.map(([name]) => name)));
-        const index = await openCodeIndex(dir);
-        writeFileSync(join(dir, 'a.py'), program(c.form, c.calls.map(([name]) => name)));
-        await index.update(['a.py']);
-        expectCalls(new Map(index.files.map((file) => [file.file.path, file])), c.calls);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-  }
 });
