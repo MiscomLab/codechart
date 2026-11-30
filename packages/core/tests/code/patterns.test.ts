@@ -396,7 +396,7 @@ describe('pattern sets', () => {
   // about 0.37 per ms (measured: 17 in 5 ms, 22 in 20, 128 in 300, 374 in 1000, 770 in 2000). On a slow runner the
   // short count stays near that head start while the long one shrinks with the runner: 300 ms gave 34 against 2 × 19
   // on Windows. 2000 ms keeps the long count past twice the short one on a runner ten times slower.
-  it('each set keeps its own time limit', { timeout: 15_000 }, async () => {
+  it('each set keeps its own time limit', { timeout: process.platform === 'win32' ? 30_000 : 15_000 }, async () => {
     const short = await compile([{ id: 'slow', grammar: 'typescript', pattern: SLOW }], { id: 'short', timeoutMs: 20 });
     const long = await compile([{ id: 'slow', grammar: 'typescript', pattern: SLOW }], { id: 'long', timeoutMs: 2000 });
     const parsed = await parseCode('big.ts', big, undefined, { patterns: [short, long] });
