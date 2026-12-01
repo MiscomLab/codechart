@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { layoutSpec, PANE_CANVASES } from '@codechart/core';
 import { renderHtml } from '../../src/render/web/html.js';
 import { edgeChange, edgeOn, fieldsOn, hasNowAfter, nodeOn } from '../../src/render/web/states.js';
@@ -190,5 +190,36 @@ describe('Now and After HTML', () => {
     expect(out).toContain('id="canvas"');
     expect(out).not.toContain('class="edge edge-');
     expect(out).toContain('role: text → enum');
+  });
+});
+
+describe('the side panel of a Now / After page', () => {
+  const open = () => {
+    if (!('escape' in CSS)) {
+      (CSS as { escape?: (s: string) => string }).escape = (s) => s.replace(/([^\w-])/g, '\\$1');
+    }
+    document.documentElement.innerHTML = page.replace(/^[\s\S]*?<html[^>]*>/i, '').replace(/<\/html>\s*$/i, '');
+    for (const s of document.querySelectorAll('script')) if (s.type !== 'application/json') new Function(s.textContent ?? '')();
+  };
+  const toggle = () => document.querySelector<HTMLElement>('#panel-toggle')!;
+
+  afterEach(() => {
+    localStorage.removeItem('codechart.panel.collapsed');
+    localStorage.removeItem('codechart.panel.panes.collapsed');
+  });
+
+  it('collapsing keeps its own key, and leaves the single-map key alone', () => {
+    open();
+    toggle().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(localStorage.getItem('codechart.panel.panes.collapsed')).toBe('1');
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBeNull();
+  });
+
+  it('the single-map key does not collapse it', () => {
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    open();
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(false);
+    expect(toggle().textContent).toBe('Hide panel');
   });
 });

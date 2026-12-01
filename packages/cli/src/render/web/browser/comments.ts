@@ -2,6 +2,7 @@
 import { modalOpen, typing } from './hunks.js';
 import { MAX_NOTES, notesOn, persistNotes, savedNotes, type Change, type Note, type NoteStore } from './note-store.js';
 import { noteSelectedId, notePaint } from './note-paint.js';
+import { showPanel } from './resize.js';
 import { lineTarget, nodeOfTarget, targetKey, type NoteTarget } from './targets.js';
 
 export interface Comments {
@@ -104,6 +105,7 @@ export function initComments(repo: string, change: Change): Comments {
     const id = noteSelectedId();
     if (id === null) return;
     e.preventDefault();
+    showPanel();
     noteBegin(s, { node: id });
   });
   return {

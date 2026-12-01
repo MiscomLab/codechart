@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { layoutSpec } from '@codechart/core';
 import { renderHtml } from '../../src/render/web/html.js';
 import { validateSpec } from '@codechart/core';
@@ -118,5 +118,221 @@ describe('client panel switching', () => {
     expect(panel().querySelector('h2')?.textContent).toContain('invoices');
     expect(panel().querySelectorAll('li').length).toBeGreaterThan(0);
     expect(panel().querySelector('.fields-note')).toBeNull();
+  });
+});
+
+describe('the side panel', () => {
+  const aside = () => q<HTMLElement>('aside');
+  const toggleBtn = () => q<HTMLButtonElement>('#panel-toggle');
+  const resizeBar = () => q<HTMLElement>('#resize');
+  const press = (k: string, init: KeyboardEventInit = {}, target: EventTarget = window) => {
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(e);
+    return e;
+  };
+  const clickToggle = () => toggleBtn().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+  afterEach(() => {
+    for (const k of ['codechart.panel.collapsed', 'codechart.panel.panes.collapsed', 'codechart.panel', 'codechart.panel.panes']) localStorage.removeItem(k);
+    vi.restoreAllMocks();
+  });
+
+  it('starts shown, with the button before the theme toggle', () => {
+    expect(toggleBtn().textContent).toBe('Hide panel');
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('true');
+    expect(toggleBtn().getAttribute('aria-controls')).toBe('side');
+    expect(toggleBtn().title).toBe('Hide the side panel (\\)');
+    expect(q<HTMLElement>('#side')).toBe(aside());
+    expect(aside().hidden).toBe(false);
+    expect(resizeBar().hidden).toBe(false);
+    expect([...document.querySelectorAll<HTMLElement>('header button')].map((b) => b.id)).toEqual(['info-toggle', 'panel-toggle', 'theme-toggle']);
+  });
+
+  it('opening the page saves no panel state; only a toggle does', () => {
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBeNull();
+  });
+
+  it('the page as served, before its script runs, already titles the button with the key', () => {
+    expect(page).toContain('<button id="panel-toggle" type="button" aria-controls="side" aria-expanded="true" title="Hide the side panel (\\)">Hide panel</button>');
+  });
+
+  it('a click hides the panel and its handle and is remembered; again brings them back', () => {
+    clickToggle();
+    expect(aside().hidden).toBe(true);
+    expect(resizeBar().hidden).toBe(true);
+    expect(toggleBtn().textContent).toBe('Show panel');
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('false');
+    expect(toggleBtn().title).toBe('Show the side panel (\\)');
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBe('1');
+    clickToggle();
+    expect(aside().hidden).toBe(false);
+    expect(resizeBar().hidden).toBe(false);
+    expect(toggleBtn().textContent).toBe('Hide panel');
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBe('0');
+  });
+
+  it('keeps the width across a collapse, and adds none when none was set', () => {
+    const handle = resizeBar();
+    handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1 }));
+    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: window.innerWidth - 450 }));
+    handle.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    expect(aside().style.width).toBe('450px');
+    clickToggle();
+    clickToggle();
+    expect(aside().style.width).toBe('450px');
+    localStorage.removeItem('codechart.panel');
+    mount(page);
+    expect(aside().style.width).toBe('');
+    clickToggle();
+    clickToggle();
+    expect(aside().style.width).toBe('');
+  });
+
+  it('starts collapsed only when saved as 1; any other saved value starts shown', () => {
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(page);
+    expect(aside().hidden).toBe(true);
+    expect(resizeBar().hidden).toBe(true);
+    expect(toggleBtn().textContent).toBe('Show panel');
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('false');
+    expect(toggleBtn().title).toBe('Show the side panel (\\)');
+    for (const v of ['0', 'true', 'x']) {
+      localStorage.setItem('codechart.panel.collapsed', v);
+      mount(page);
+      expect(aside().hidden).toBe(false);
+      expect(toggleBtn().textContent).toBe('Hide panel');
+    }
+  });
+
+  it('the two-pane key does not collapse a single map', () => {
+    localStorage.setItem('codechart.panel.panes.collapsed', '1');
+    mount(page);
+    expect(aside().hidden).toBe(false);
+    expect(toggleBtn().textContent).toBe('Hide panel');
+  });
+
+  it('a storage that throws still shows the panel and still collapses it', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    mount(page);
+    expect(aside().hidden).toBe(false);
+    clickToggle();
+    expect(aside().hidden).toBe(true);
+    expect(toggleBtn().textContent).toBe('Show panel');
+  });
+
+  it('the \\ key toggles, and is ignored with a modifier, while typing or behind a popup', () => {
+    const first = press('\\');
+    expect(first.defaultPrevented).toBe(true);
+    expect(aside().hidden).toBe(true);
+    expect(toggleBtn().textContent).toBe('Show panel');
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBe('1');
+
+    const second = press('\\');
+    expect(second.defaultPrevented).toBe(true);
+    expect(aside().hidden).toBe(false);
+    expect(toggleBtn().textContent).toBe('Hide panel');
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBe('0');
+
+    for (const mod of ['ctrlKey', 'metaKey', 'altKey']) {
+      const e = press('\\', { [mod]: true });
+      expect(e.defaultPrevented).toBe(false);
+      expect(aside().hidden).toBe(false);
+    }
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    const area = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.contentEditable = 'true';
+    document.body.append(input, area, editable);
+    for (const el of [input, area, editable]) {
+      const e = press('\\', {}, el);
+      expect(e.defaultPrevented).toBe(false);
+      expect(aside().hidden).toBe(false);
+    }
+
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    document.body.appendChild(box);
+    box.focus();
+    press('\\', {}, box);
+    expect(aside().hidden).toBe(true);
+    press('\\');
+    expect(aside().hidden).toBe(false);
+
+    const modal = document.createElement('div');
+    modal.className = 'cm-modal';
+    document.body.appendChild(modal);
+    const behind = press('\\');
+    expect(behind.defaultPrevented).toBe(false);
+    expect(aside().hidden).toBe(false);
+  });
+
+  it('a hidden panel and its handle take no room', () => {
+    expect(getComputedStyle(aside()).display).toBe('flex');
+    clickToggle();
+    expect(getComputedStyle(aside()).display).toBe('none');
+    expect(getComputedStyle(resizeBar()).display).toBe('none');
+    clickToggle();
+    expect(getComputedStyle(aside()).display).toBe('flex');
+    expect(page).toContain('aside[hidden],#resize[hidden]{display:none}');
+  });
+
+  it('the key help lists the panel key just before the help line', () => {
+    expect([...document.querySelectorAll('#key-help > div')].map((d) => d.textContent)).toEqual([
+      'n / p: next / previous hunk (opens it, folds the others)',
+      '] / [: next / previous unreviewed node',
+      'r: toggle reviewed',
+      'o / O: fold this hunk / toggle all hunks',
+      'f: zoom to the selected node',
+      '\\: hide / show the side panel',
+      '?: this help',
+    ]);
+  });
+
+  it('collapsing from inside the panel moves focus to the button; focus elsewhere stays', () => {
+    resizeBar().focus();
+    press('\\');
+    expect(document.activeElement).toBe(toggleBtn());
+    press('\\');
+
+    const back = q<HTMLButtonElement>('#nav-back');
+    back.disabled = false;
+    back.focus();
+    expect(document.activeElement).toBe(back);
+    press('\\');
+    expect(document.activeElement).toBe(toggleBtn());
+    press('\\');
+
+    node('tbl.orders').focus();
+    press('\\');
+    expect(aside().hidden).toBe(true);
+    expect(document.activeElement).toBe(node('tbl.orders'));
+    press('\\');
+    expect(aside().hidden).toBe(false);
+    expect(document.activeElement).toBe(node('tbl.orders'));
+  });
+
+  it('actions that show something in the panel open it first; a node click does not', () => {
+    clickToggle();
+    q<HTMLElement>('#info-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(aside().hidden).toBe(false);
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBe('0');
+
+    mount(flagged);
+    clickToggle();
+    q<HTMLElement>('header button.check').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(aside().hidden).toBe(false);
+
+    mount(page);
+    clickToggle();
+    node('tbl.orders').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(aside().hidden).toBe(true);
   });
 });

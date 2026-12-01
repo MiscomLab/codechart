@@ -477,3 +477,30 @@ describe('Finish review', () => {
     expect(finishBtn().textContent).toBe('Finish review (7)');
   });
 });
+
+describe('the side panel of a change page', () => {
+  it('the key help lists the panel key before the note key and the help line', () => {
+    mount(shopNotes());
+    expect([...document.querySelectorAll('#key-help > div')].map((d) => d.textContent)).toEqual([
+      'n / p: next / previous hunk (opens it, folds the others)',
+      '] / [: next / previous unreviewed node',
+      'r: toggle reviewed',
+      'o / O: fold this hunk / toggle all hunks',
+      'f: zoom to the selected node',
+      '\\: hide / show the side panel',
+      'c: add a note to the selected node',
+      '?: this help',
+    ]);
+  });
+
+  it('c opens the panel it would put a note in', () => {
+    mount(shopNotes());
+    click(node('tbl.customers'));
+    click(q('#panel-toggle'));
+    expect(q<HTMLElement>('aside').hidden).toBe(true);
+    key('c');
+    expect(q<HTMLElement>('aside').hidden).toBe(false);
+    expect(qa('.cm-composer')).toHaveLength(1);
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBe('0');
+  });
+});

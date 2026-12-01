@@ -31,6 +31,7 @@ aside{width:clamp(300px,35vw,600px);min-width:300px;max-width:80vw;border-left:1
 #panel-rel{flex:none;max-height:35vh;overflow:auto;padding:0 14px 10px;border-top:1px solid var(--line);background:var(--panel)}#panel-rel[hidden]{display:none}
 #resize{flex:none;width:5px;margin-right:-5px;position:relative;z-index:1;cursor:col-resize;touch-action:none}
 #resize:hover,#resize:focus-visible,#resize.drag{background:var(--edge);outline:none}
+aside[hidden],#resize[hidden]{display:none}
 #panel-nav{float:right;display:flex;gap:4px;margin:0 0 4px 8px}
 #panel-nav button{padding:0 7px;font:13px/20px system-ui,sans-serif;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:pointer}
 #panel-nav button:hover:not(:disabled){border-color:var(--edge)}#panel-nav button:disabled{opacity:.4;cursor:default}
@@ -132,8 +133,8 @@ body.focus .node:not(.lit),body.focus .edge:not(.lit){--dim:.25}
 .field-added-t{color:var(--add)}.field-removed-t{color:var(--muted);text-decoration:line-through}.field-modified-t{color:var(--chg-t)}
 
 #info-toggle[aria-expanded="true"]{border-color:var(--edge)}
-#info-toggle,#link-toggle,#theme-toggle{align-self:center;padding:4px 10px;font:11px system-ui,sans-serif;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;cursor:pointer}
-#info-toggle:hover,#link-toggle:hover,#theme-toggle:hover,#next-unreviewed:hover:not(:disabled){border-color:var(--edge)}
+#info-toggle,#link-toggle,#panel-toggle,#theme-toggle{align-self:center;padding:4px 10px;font:11px system-ui,sans-serif;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;cursor:pointer}
+#info-toggle:hover,#link-toggle:hover,#panel-toggle:hover,#theme-toggle:hover,#next-unreviewed:hover:not(:disabled){border-color:var(--edge)}
 #next-unreviewed{padding:0 8px;font:10.5px/16px system-ui,sans-serif;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:pointer}
 #next-unreviewed:disabled{opacity:.4;cursor:default}
 aside .file{margin:6px -14px}

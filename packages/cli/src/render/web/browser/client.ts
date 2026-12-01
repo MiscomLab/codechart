@@ -7,7 +7,7 @@ import { initFinish } from './finish.js';
 import { dismissFocus, focus, select } from './focus.js';
 import { glide, nodeView, revealView, type View } from './glide.js';
 import { initHunks } from './hunks.js';
-import { initPanelResize } from './resize.js';
+import { initPanelResize, initPanelToggle, showPanel } from './resize.js';
 import { shownVisit, startTrail, viewOfVisit, viewVisit, type Trail, type Visit } from './history.js';
 import { initSide } from './side.js';
 import { initReview } from './review.js';
@@ -237,7 +237,10 @@ function initPanel(): void {
       if (link) goToExpanded(link.id, link.expand);
     });
   }
-  const showInfo = () => trail.go(views ? viewVisit(views.active()) : null);
+  const showInfo = () => {
+    showPanel();
+    trail.go(views ? viewVisit(views.active()) : null);
+  };
   if (infoBtn) infoBtn.addEventListener('click', showInfo);
   document.querySelectorAll('header button.check').forEach((b) => b.addEventListener('click', showInfo));
   document.querySelectorAll<SVGGElement>('.node').forEach((g) => {
@@ -261,6 +264,7 @@ function initMap(): void {
   initPaneLink();
   initTheme();
   initPanelResize();
+  initPanelToggle();
   window.addEventListener('resize', refit);
   views = initViews((id) => trail.go(viewVisit(id)), () => fit(false));
   if (views) light = initSide(views, refit, () => review.paint());

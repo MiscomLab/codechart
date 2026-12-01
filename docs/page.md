@@ -33,6 +33,7 @@ Clicking a node opens its panel:
 - ◎ zooms to the selected node.
 - *Used by* and *Uses* list the node's links; click one to jump there.
 - Gaps and *Not on map* items show in the info panel when no node is selected (header button *Not on map / gaps*).
+- *Hide panel* in the header (or `\`) hides the panel and gives the map the room; the page remembers it. Opening the info panel or a note shows it again.
 
 ## Diffs
 
@@ -59,6 +60,7 @@ In a change summary, each node's diff is read from git when the page is built, s
 | `r` | Mark the node reviewed |
 | `o` / `O` | Fold this hunk / all hunks |
 | `f` | Zoom to the selected node |
+| `\` | Hide / show the side panel |
 | `c` | Add a note to the selected node |
 | `?` | Key help |
 | Esc | Clear the selection |

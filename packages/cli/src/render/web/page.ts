@@ -108,7 +108,7 @@ interface PageParts {
   extraDefs?: string;
 }
 
-const KEY_HELP = ['n / p: next / previous hunk (opens it, folds the others)', '] / [: next / previous unreviewed node', 'r: toggle reviewed', 'o / O: fold this hunk / toggle all hunks', 'f: zoom to the selected node', '?: this help'];
+const KEY_HELP = ['n / p: next / previous hunk (opens it, folds the others)', '] / [: next / previous unreviewed node', 'r: toggle reviewed', 'o / O: fold this hunk / toggle all hunks', 'f: zoom to the selected node', '\\: hide / show the side panel', '?: this help'];
 const NOTE_KEY_HELP = 'c: add a note to the selected node';
 
 export const PAGE_CSP = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${createHash('sha256').update(CLIENT_JS).digest('base64')}'; img-src data:; base-uri 'none'; form-action 'none'`;
@@ -137,11 +137,11 @@ export function renderPage(p: PageParts): string {
 <title>${esc(p.title)}</title>
 <style>${CSS}${p.extraCss ?? ''}</style></head>
 <body>
-${p.views ? `<svg class="defs" aria-hidden="true">${defs}</svg>\n` : ''}<header><h1>${esc(p.title)}</h1>${p.headerNote ?? ''}<span class="meta">${esc(p.meta.repo)} · <time datetime="${p.meta.generatedAt.toISOString()}" title="${p.meta.generatedAt.toISOString()}">${prettyDate(p.meta.generatedAt)}</time></span>${p.meta.update ? `<span class="update" title="${esc(['A newer codechart is out', ...(p.meta.updateNotes ?? []).map((n) => `- ${n}`)].join('\n'))}">codechart ${esc(p.meta.update)} is out: run <code>codechart update</code></span>` : ''}${p.infoButton}${p.panes ? '<button id="link-toggle" type="button" title="Linked: panning or zooming one pane moves both"></button>' : ''}<button id="theme-toggle" type="button" title="Cycle theme: auto, light, dark"></button></header>
+${p.views ? `<svg class="defs" aria-hidden="true">${defs}</svg>\n` : ''}<header><h1>${esc(p.title)}</h1>${p.headerNote ?? ''}<span class="meta">${esc(p.meta.repo)} · <time datetime="${p.meta.generatedAt.toISOString()}" title="${p.meta.generatedAt.toISOString()}">${prettyDate(p.meta.generatedAt)}</time></span>${p.meta.update ? `<span class="update" title="${esc(['A newer codechart is out', ...(p.meta.updateNotes ?? []).map((n) => `- ${n}`)].join('\n'))}">codechart ${esc(p.meta.update)} is out: run <code>codechart update</code></span>` : ''}${p.infoButton}${p.panes ? '<button id="link-toggle" type="button" title="Linked: panning or zooming one pane moves both"></button>' : ''}<button id="panel-toggle" type="button" aria-controls="side" aria-expanded="true" title="Hide the side panel (\\)">Hide panel</button><button id="theme-toggle" type="button" title="Cycle theme: auto, light, dark"></button></header>
 ${p.tabs ?? ''}${p.toolbar ? `<div id="toolbar">${p.toolbar}</div>\n` : ''}<main>
 ${body}
 <div id="resize" role="separator" aria-orientation="vertical" aria-label="Resize panel" tabindex="0" title="Drag to resize the panel"></div>
-<aside><div id="aside-scroll"><nav id="panel-nav" aria-label="Panel history"><button id="nav-focus" type="button" disabled aria-label="Focus node (f)" title="Focus node (f)">◎</button><button id="nav-back" type="button" disabled aria-label="Back" title="Back (Alt+←)">←</button><button id="nav-forward" type="button" disabled aria-label="Forward" title="Forward (Alt+→)">→</button></nav>${p.aside}</div><div id="panel-rel" hidden></div></aside>
+<aside id="side"><div id="aside-scroll"><nav id="panel-nav" aria-label="Panel history"><button id="nav-focus" type="button" disabled aria-label="Focus node (f)" title="Focus node (f)">◎</button><button id="nav-back" type="button" disabled aria-label="Back" title="Back (Alt+←)">←</button><button id="nav-forward" type="button" disabled aria-label="Forward" title="Forward (Alt+→)">→</button></nav>${p.aside}</div><div id="panel-rel" hidden></div></aside>
 </main>
 <div id="key-help" role="dialog" aria-label="Keys" hidden><b>Keys</b>${(p.meta.change ? [...KEY_HELP.slice(0, -1), NOTE_KEY_HELP, KEY_HELP.at(-1)!] : KEY_HELP).map((k) => `<div>${esc(k)}</div>`).join('')}</div>
 <script type="application/json" id="spec-data">${jsonForScript(data)}</script>

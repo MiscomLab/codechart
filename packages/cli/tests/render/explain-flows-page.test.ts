@@ -35,6 +35,11 @@ describe('explain page with flows: tabs', () => {
     expect(qa('#flow-tabs button').map((b) => b.textContent)).toEqual(['Create an invoice', 'Send the receipt']);
   });
 
+  it('the header has the side panel toggle', async () => {
+    mount(await draw());
+    expect(q<HTMLElement>('#panel-toggle').textContent).toBe('Hide panel');
+  });
+
   it('the Flows tab shows the first flow and its sub-tabs; the toolbar chips go away', async () => {
     mount(await draw());
     expect(q<HTMLElement>('#chips').hidden).toBe(false);

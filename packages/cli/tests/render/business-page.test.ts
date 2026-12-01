@@ -300,6 +300,11 @@ describe('business page in the browser', () => {
     mount(html);
     expect(qa('.canvas, #panel, #theme-toggle')).toHaveLength(0);
   });
+
+  it('has no side panel toggle: there is no side panel', () => {
+    mount(html);
+    expect(q('#panel-toggle')).toBeNull();
+  });
 });
 
 describe('business items that change', () => {
