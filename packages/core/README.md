@@ -22,7 +22,7 @@ The CLI owns everything that talks to a user or an agent: commands, terminal and
 
 ## Stability
 
-Version `0.x`: the API may change between minor versions. The app pins a version (`"@codechart/core": "0.1.x"`) so it stays on a range it was built and tested against.
+Version `0.x`: the API may change between minor versions. The desktop app pins an exact version, not a range, so it stays on the version it was built and tested against until an app change bumps its pin.
 
 ## Usage
 
