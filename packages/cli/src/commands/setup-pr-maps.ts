@@ -95,6 +95,12 @@ function describe(plan: Plan, pr: boolean): string {
   return [`codechart setup-pr-maps would ${where}:`, '', ...body, '', ...plan.notes, ''].join('\n') + '\n';
 }
 
+/** What the request actually changes, when the default branch's CI differs from the preview shown before the yes. */
+function actualPlan(plan: Plan): string {
+  const body = plan.added.trimEnd().split('\n').map((l) => `    ${l}`).join('\n');
+  return `codechart: the default branch's CI file differs from the preview; the request adds this job to ${plan.file}:\n\n${body}\n\n${plan.notes[0]}\n`;
+}
+
 async function terminalConfirm(question: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -150,13 +156,15 @@ async function setup(o: Flags, opts: CommandOptions, root: string): Promise<void
   const done = () => opts.stdout(`codechart: PR maps are already set up in ${remote.path}.\n`);
   if (o.pr) {
     const tool = opts.tool ?? defaultTool;
-    opts.stdout(describe(buildPlan(remote, v, () => undefined)!, true));
+    const preview = buildPlan(remote, v, () => undefined)!;
+    opts.stdout(describe(preview, true));
     if (!(await agreed(o, opts))) return;
     const prepared = prepareSetupReview(root, v, remote);
     if (!prepared.plan) return done();
     const existing = existingSetupReview(root, remote, tool);
     if (existing !== undefined) return opts.stdout(alreadyOpened(remote.host, existing));
     const url = openSetupReview(root, { ...prepared, plan: prepared.plan }, tool);
+    if (prepared.plan.file !== preview.file || prepared.plan.added !== preview.added) opts.stdout(actualPlan(prepared.plan));
     opts.stdout(`codechart: opened ${url}\nMerge it to turn PR maps on; close it to say no.\n`);
     return;
   }

@@ -76,7 +76,7 @@ export interface Plan {
   file: string;
   /** The whole file after setup. */
   content: string;
-  /** What is added: the whole file, or the job appended to an existing .gitlab-ci.yml. */
+  /** What is added: the whole file, or the job appended to an existing GitLab CI file. */
   added: string;
   appended: boolean;
   /** Lines for the user: what runs, with which token, and what is left to do. */
@@ -95,10 +95,12 @@ const GITHUB_NOTES = [
   'Pull requests from forks are skipped: their token is read-only.',
 ];
 
-function gitlabNotes(r: Remote): string[] {
+function gitlabNotes(r: Remote, branch: boolean): string[] {
   const base = `https://${r.server}${r.port ? `:${r.port}` : ''}`;
   return [
-    'Runs in merge request pipelines whose description has a codechart map section; others are left alone.',
+    branch
+      ? 'Your CI turns merge request pipelines off, so it runs in branch pipelines of branches with an open merge request, for those whose description has a codechart map section. Opening a merge request starts no pipeline: the map is drawn on its next push.'
+      : 'Runs in merge request pipelines whose description has a codechart map section; others are left alone.',
     'Needs one masked CI/CD variable, CODECHART_GITLAB_TOKEN (GitLab’s job token can’t edit merge requests or upload files):',
     `  1. Create an access token with api scope, from a user with at least the Developer role: ${base}/-/user_settings/personal_access_tokens?name=codechart&scopes=api`,
     `  2. Add it under Settings > CI/CD > Variables, masked: ${base}/${r.path}/-/settings/ci_cd`,
@@ -118,18 +120,64 @@ export function buildPlan(remote: Remote, version: string, read: (file: string) 
     if (existing !== undefined) return existing.includes('pr-sync') ? undefined : conflict(file);
     return { remote, file, content: added, added, appended: false, notes: GITHUB_NOTES };
   }
-  const file = '.gitlab-ci.yml';
-  const existing = read(file);
-  if (existing?.includes('pr-sync')) return undefined;
+  const yml = read('.gitlab-ci.yml');
+  const yaml = read('.gitlab-ci.yaml');
+  if (yml?.includes('pr-sync') || yaml?.includes('pr-sync')) return undefined;
+  if (yml !== undefined && yaml !== undefined) {
+    throw new Error(`.gitlab-ci.yml and .gitlab-ci.yaml both exist; set PR maps up by hand: ${BY_HAND}`);
+  }
+  const file = yaml !== undefined ? '.gitlab-ci.yaml' : '.gitlab-ci.yml';
+  const existing = yaml ?? yml;
   if (existing !== undefined && /^codechart-map:/m.test(existing)) conflict(file);
-  const stage = existing === undefined ? undefined : appendedStage(existing);
-  const job = stage === undefined ? added : added.replace(/^codechart-map:\n/m, `codechart-map:\n  stage: ${escapeJsonControls(JSON.stringify(stage))}\n`);
+  const stage = existing === undefined ? undefined : appendedStage(existing, file);
+  const plain = stage === undefined ? added : added.replace(/^codechart-map:\n/m, `codechart-map:\n  stage: ${escapeJsonControls(JSON.stringify(stage))}\n`);
+  const branch = existing !== undefined && turnsOffMrPipelines(existing);
+  const job = branch ? branchRule(plain) : plain;
   const content = existing === undefined ? job : `${existing.replace(/\n*$/, '\n')}\n${job}`;
-  return { remote, file, content, added: job, appended: existing !== undefined, notes: gitlabNotes(remote) };
+  return { remote, file, content, added: job, appended: existing !== undefined, notes: gitlabNotes(remote, branch) };
+}
+
+// The rule the template ships; setup swaps it for the branch rule when the repo turns merge request pipelines off.
+const MR_RULE = '- if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN';
+const BRANCH_RULE =
+  '- if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN';
+
+function branchRule(job: string): string {
+  if (!job.includes(MR_RULE)) throw new Error('internal: the GitLab template lost its merge request rule');
+  return job.replace(MR_RULE, BRANCH_RULE);
+}
+
+const MR_SOURCE = /\$CI_PIPELINE_SOURCE\s*==\s*["']merge_request_event["']/;
+// A bare truthy test of the MR variable, not a comparison against another value and not a negation.
+const MR_VARIABLE = /^\s*\(*\s*\$(?:CI_MERGE_REQUEST_IID|CI_MERGE_REQUEST_ID)\s*\)*\s*$/;
+
+/** True when a workflow rule can match a merge request pipeline. */
+function appliesToMr(rule: unknown): boolean {
+  if (typeof rule !== 'object' || rule === null) return false;
+  const { if: condition } = rule as { if?: unknown };
+  if (condition === undefined) return true;
+  return typeof condition === 'string' && (MR_SOURCE.test(condition) || MR_VARIABLE.test(condition));
+}
+
+/** True when GitLab's first matching workflow rule turns merge request pipelines off. */
+function turnsOffMrPipelines(file: string): boolean {
+  let rules: unknown;
+  try {
+    rules = (parse(file, { logLevel: 'error' }) as { workflow?: { rules?: unknown } } | null)?.workflow?.rules;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(rules) || rules.length === 0) return false;
+  for (const rule of rules) {
+    if (!appliesToMr(rule)) continue;
+    return (rule as { when?: unknown }).when === 'never';
+  }
+  // GitLab starts no pipeline when no rule matches.
+  return true;
 }
 
 /** A stage from the file's own `stages:` when it lists no `test`, the stage a job without one runs in. */
-function appendedStage(existing: string): string | undefined {
+function appendedStage(existing: string, file: string): string | undefined {
   let stages: unknown;
   try {
     stages = (parse(existing, { logLevel: 'error' }) as { stages?: unknown } | null)?.stages;
@@ -139,7 +187,7 @@ function appendedStage(existing: string): string | undefined {
   if (!Array.isArray(stages) || stages.includes('test')) return undefined;
   // .pre and .post jobs alone make no pipeline
   const stage = stages.find((s): s is string => typeof s === 'string' && s !== '.pre' && s !== '.post');
-  if (stage === undefined) throw new Error(`.gitlab-ci.yml lists no stage codechart's job can run in; set PR maps up by hand: ${BY_HAND}`);
+  if (stage === undefined) throw new Error(`${file} lists no stage codechart's job can run in; set PR maps up by hand: ${BY_HAND}`);
   return stage;
 }
 

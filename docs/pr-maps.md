@@ -33,6 +33,10 @@ Adds `.github/workflows/codechart.yml`. It uses the built-in token, no secret to
 
 Appends a `codechart-map` job to `.gitlab-ci.yml` (or creates it). The job runs in the `test` stage; if your file lists `stages:` without `test`, it gets the first stage listed (not `.pre` or `.post`), and a file listing only those two needs the setup by hand. Then add a masked CI/CD variable `CODECHART_GITLAB_TOKEN`: an access token with `api` scope from a user with at least the Developer role (GitLab's job token can't edit an MR or upload files). The command prints the link to create the token and the one to add the variable. Until the variable exists the job is skipped. The job has no fork check: it runs wherever the variable is set, so don't make the variable available to pipelines that run a fork's code. The image is a project upload, visible to project members. Merged-results pipelines and merge trains work.
 
+Setup uses `.gitlab-ci.yaml` when it is the repo's only CI file. That works only because the project's **CI/CD configuration file** setting points at it; GitLab reads `.gitlab-ci.yml` otherwise. If both files exist, codechart can't tell which one GitLab reads, so it stops and says to set PR maps up by hand.
+
+The job runs in merge request pipelines by default. Setup reads the repo's `workflow: rules` in GitLab's first-match order: if the first rule that can match a merge request pipeline says `when: never` (or no rule can match one), it writes a branch-pipeline rule instead: it runs on pushes to branches with an open merge request, and on **Run pipeline**. GitLab's `CI_OPEN_MERGE_REQUESTS` lists at most four open MRs, and every one whose description has a codechart map section is updated. Opening or editing an MR starts no pipeline, so a new map appears on the branch's next push. Rules in an included file are not seen, and setup can misread an unusual workflow: if the job never runs, swap the rule by hand (see [By hand](#by-hand)). An existing `codechart-map` job is never changed, so a repo set up before this keeps the merge request rule until you edit it.
+
 ### Self-managed GitLab
 
 Works on your own GitLab server: the job takes the server's address from GitLab's CI variables, so nothing names gitlab.com. What differs:
@@ -49,6 +53,13 @@ Tested on gitlab.com; the points above come from how the job works, not from a r
 
 Copy `templates/github-workflow.yml`, or the job in `templates/gitlab-ci.yml`, from the installed package (`$(npm root -g)/codechart/templates/`) and replace `codechart@latest` with a version to pin it.
 
+If your CI turns merge request pipelines off, replace the job's `rules:` entry with the branch rule:
+
+```yaml
+rules:
+  - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN
+```
+
 ## How the map gets into a PR
 
 - **The agent adds it.** When an agent with the skill writes a PR or MR description for a change it mapped, and the repo's CI mentions `pr-sync`, it renders the map with `--pr` and pastes the section at the end. In a repo without PR maps it pastes the plain map instead, and mentions once per conversation that PR maps exist.
@@ -59,7 +70,7 @@ Trivial changes get no map, so their PRs get no section.
 
 ## When CI runs and what it does
 
-- **GitHub:** when a PR is opened, reopened, or gets new commits. Editing the description doesn't trigger it, so it never loops. **GitLab:** every merge request pipeline, when the token variable is set.
+- **GitHub:** when a PR is opened, reopened, or gets new commits. Editing the description doesn't trigger it, so it never loops. **GitLab:** every merge request pipeline, when the token variable is set; when the repo's workflow turns those off, setup writes a branch rule that runs on every push to a branch with an open merge request, so a new MR's first map waits for its next push.
 - **No section in the description:** it exits in a second and changes nothing. Adding the CI file doesn't put maps on every PR, only on the ones that have a section.
 - **With a section:** it checks the stored map against the PR's diff at its latest commit, publishes the new image and replaces only the section; text you wrote around it stays.
 - **It never rewrites the map itself.** If the code moves on, new ✗ flags appear until the agent renders the map again.

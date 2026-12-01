@@ -42,6 +42,8 @@ export interface ProgramOptions {
   /** Runs gh, glab or npm. */
   tool?: (command: string, args: string[]) => string;
   fetch?: typeof fetch;
+  /** How long to wait between retries; tests inject a no-op. */
+  wait?: (ms: number) => Promise<void>;
   /** Runs the editor `review` opens on a file with `$VISUAL`/`$EDITOR`/`vi`; returns its exit status. */
   editor?: (command: string, file: string) => number;
   /** Unsanitized stderr, for terminal escape codes (`feedback --copy`). */
