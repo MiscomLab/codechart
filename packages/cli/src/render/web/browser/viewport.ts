@@ -6,7 +6,7 @@ import type { Views } from './views.js';
 export interface Viewport {
   /** The transform of canvas `i`. */
   at(i: number): View;
-  /** Moves canvas `i` to `t`, with its section while linked; only a canvas whose transform changes counts as moved. */
+  /** Moves canvas `i` to `t`, with its section while linked; linked canvases count as moved together. */
   move(i: number, t: View): void;
   /** Moves the last canvas again, aligning the linked panes to it. */
   relink(): void;
@@ -30,6 +30,9 @@ const showingIds = (v: Views | null): (string | undefined)[] => (v ? v.showing()
 const sectionOf = (v: Views | null, id: string | undefined) => (id === undefined ? null : v!.section(id));
 /** Canvas `j` follows a move of canvas `i`: it is `i`, or shares its section while linked. */
 const follows = (sections: (Element | null)[], linked: boolean, i: number, j: number) => j === i || (linked && sections[j] === sections[i]);
+/** A move of canvas `i` to `t` counts as a move of every canvas following it, when one of them has moved already or the move changes one of them. */
+const movesGroup = (ts: View[], moved: Set<number>, sections: (Element | null)[], linked: boolean, i: number, t: View): boolean =>
+  ts.some((old, j) => follows(sections, linked, i, j) && (moved.has(j) || !sameView(old, t)));
 
 /**
  * `canvases` and the `.view` sections they sit in (none on a page without views); while linked, a move in one canvas is
@@ -56,9 +59,10 @@ export function initViewport(
   function move(i: number, t: View): void {
     last = i;
     const on = linked();
+    const group = movesGroup(ts, moved, sections, on, i, t);
     ts = ts.map((old, j) => {
       if (!follows(sections, on, i, j)) return old;
-      if (!sameView(old, t)) moved.add(j);
+      if (group) moved.add(j);
       return { x: t.x, y: t.y, k: t.k };
     });
     apply();

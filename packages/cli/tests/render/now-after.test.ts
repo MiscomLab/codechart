@@ -213,6 +213,12 @@ describe('the side panel of a Now / After page', () => {
     Object.defineProperty(e, 'clientY', { value: 250 });
     canvas.dispatchEvent(e);
   };
+  const drag = (canvas: Element, ...moves: { x: number; y: number }[]) => {
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: 10, clientY: 10, bubbles: true }));
+    for (const m of moves) window.dispatchEvent(new PointerEvent('pointermove', { clientX: m.x, clientY: m.y }));
+    window.dispatchEvent(new PointerEvent('pointerup'));
+  };
+  const link = () => document.querySelector<HTMLElement>('#link-toggle')!;
   const parse = (el: Element) => {
     const m = /^translate\(([-\d.e+]+),([-\d.e+]+)\) scale\(([-\d.e+]+)\)$/.exec(el.getAttribute('transform') ?? '');
     if (!m) throw new Error(`unexpected transform: ${el.getAttribute('transform')}`);
@@ -255,6 +261,41 @@ describe('the side panel of a Now / After page', () => {
     localStorage.setItem('codechart.panel.panes.collapsed', '1');
     open();
     expect(transforms()).toEqual(collapsed);
+  });
+
+  it('a pane dragged out and back to its fit, then relinked, collapses as one unit', () => {
+    stubWidth();
+    localStorage.clear();
+    open();
+    const canvases = [...document.querySelectorAll<HTMLElement>('.canvas')];
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // separate panes
+    const fitted = transforms()[1];
+    drag(canvases[1]!, { x: 70, y: 40 }, { x: 10, y: 10 }); // +60/+30, then back to exactly its fitted transform
+    expect(transforms()).toEqual([fitted, fitted]);
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // relinked: the round trip left the pane moved since its fit
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    const [left, right] = transforms();
+    expect(right).toBe(left);
+    // The linked pair is one moved unit, so neither pane refits: both keep the fitted transform they had before the toggle.
+    expect([left, right]).toEqual([fitted, fitted]);
+    localStorage.clear();
+    open(); // a fresh mount with the panel shown fits to the same transform
+    expect(transforms()).toEqual([fitted, fitted]);
+  });
+
+  it('panes panned apart and relinked keep one moved transform through a collapse', () => {
+    stubWidth();
+    localStorage.clear();
+    open();
+    const canvases = [...document.querySelectorAll<HTMLElement>('.canvas')];
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // separate panes
+    drag(canvases[1]!, { x: 70, y: 40 }); // a real move, no drag back
+    const [, panned] = transforms();
+    expect(panned).not.toBe(transforms()[0]);
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // relinked: both take the panned transform
+    expect(transforms()).toEqual([panned, panned]);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    expect(transforms()).toEqual([panned, panned]);
   });
 
   it('with separate panes, a collapse refits the unmoved left pane and keeps the zoomed right one', () => {
