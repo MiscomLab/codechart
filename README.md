@@ -267,7 +267,7 @@ This repo is an npm workspaces monorepo with two packages:
 | [`codechart`](packages/cli) | `packages/cli` | The CLI: commands, terminal and HTML renderers, PR maps, update check and the OpenCode plugin. |
 | [`@codechart/core`](packages/core) | `packages/core` | The MIT engine: specs, truth checks, layout, git rules, review notes, config and agent presets. |
 
-The desktop app depends on a pinned core version, `"@codechart/core": "0.1.x"`, so app releases are independent of CLI releases. To test unreleased core from the app, build it (`npm run build -w @codechart/core`) and either `npm link` it or point the app at `file:../codechart/packages/core`.
+The desktop app pins an exact core version, not a range, so app releases are independent of CLI releases: the app moves to a new core only when an app change bumps its pin. To test unreleased core from the app, build it (`npm run build -w @codechart/core`) and either `npm link` it or point the app at `file:../codechart/packages/core`.
 
 ## License
 
