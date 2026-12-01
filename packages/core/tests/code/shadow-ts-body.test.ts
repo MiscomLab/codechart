@@ -265,8 +265,9 @@ describe('gate 2: binding forms the body exemption must not swallow', () => {
     expect(shadowedOf(call)).toBe(true);
   });
 
-  // A compound write or an update replaces a function-valued local as a plain write does: node shows the value is no
-  // longer the function, so the body exemption must not keep the arrow to it.
+  // A compound write or an update is a write like a plain one, so the body exemption must not keep the arrow to a
+  // function-valued local it writes. node shows most of them replace the function; `||=` and `??=` keep it here, as the
+  // function is truthy and not nullish, but the rule reads the write, not the value, so they lose the arrow too.
   const REPLACED: readonly { write: string; after: string }[] = [
     { write: 'f += 1', after: 'string' },
     { write: 'f -= 1', after: 'number' },
