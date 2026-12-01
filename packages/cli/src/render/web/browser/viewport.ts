@@ -24,6 +24,13 @@ function fittedView(r: DOMRect, dims: { width: number; height: number }): View {
   return { k, x: (r.width - dims.width * k) / 2, y: (r.height - dims.height * k) / 2 };
 }
 
+const sameView = (a: View, b: View) => a.x === b.x && a.y === b.y && a.k === b.k;
+/** The views showing; a page without views has its one unnamed canvas. */
+const showingIds = (v: Views | null): (string | undefined)[] => (v ? v.showing() : [undefined]);
+const sectionOf = (v: Views | null, id: string | undefined) => (id === undefined ? null : v!.section(id));
+/** Canvas `j` follows a move of canvas `i`: it is `i`, or shares its section while linked. */
+const follows = (sections: (Element | null)[], linked: boolean, i: number, j: number) => j === i || (linked && sections[j] === sections[i]);
+
 /**
  * `canvases` and the `.view` sections they sit in (none on a page without views); while linked, a move in one canvas is
  * copied to the canvases of its section, so Now and After stay aligned. `dims` is the size a view is drawn at; `views`
@@ -48,9 +55,12 @@ export function initViewport(
 
   function move(i: number, t: View): void {
     last = i;
-    const touches = (j: number) => (linked() && sections[j] === sections[i]) || j === i;
-    ts.forEach((old, j) => { if (touches(j) && (old.x !== t.x || old.y !== t.y || old.k !== t.k)) moved.add(j); });
-    ts = ts.map((old, j) => (touches(j) ? { x: t.x, y: t.y, k: t.k } : old));
+    const on = linked();
+    ts = ts.map((old, j) => {
+      if (!follows(sections, on, i, j)) return old;
+      if (!sameView(old, t)) moved.add(j);
+      return { x: t.x, y: t.y, k: t.k };
+    });
     apply();
   }
 
@@ -58,9 +68,9 @@ export function initViewport(
   function fit(all = true, skip = new Set<number>()): Set<number> {
     const v = views();
     const did = new Set<number>();
-    for (const id of v ? v.showing() : [undefined]) {
+    for (const id of showingIds(v)) {
       if (id !== undefined && !all && fitted.has(id)) continue;
-      const section = id === undefined ? null : v!.section(id);
+      const section = sectionOf(v, id);
       const r = canvases[sections.indexOf(section)]!.querySelector('svg')!.getBoundingClientRect();
       const t = fittedView(r, dims(id));
       ts = ts.map((old, j) => {
@@ -85,15 +95,12 @@ export function initViewport(
   /** Fits again the canvases nothing moved since a fit; a moved canvas keeps its transform, and so does a hidden view that moved. */
   function refitUnmoved(): void {
     const v = views();
-    const showing: (string | undefined)[] = v ? v.showing() : [undefined];
-    for (const id of fitted) if (!showing.includes(id) && !canvases.some((_, j) => sections[j] === v!.section(id) && moved.has(j))) fitted.delete(id);
+    const showing = showingIds(v);
+    const movedIn = (id: string) => [...moved].some((j) => sections[j] === sectionOf(v, id));
+    for (const id of fitted) if (!showing.includes(id) && !movedIn(id)) fitted.delete(id);
     const refitted = fit(true, moved);
     if (refitted.size) stopGlide(refitted);
   }
 
-  function relink(): void {
-    move(last, ts[last]!);
-  }
-
-  return { at: (i) => ts[i]!, move, relink, fit, refit, refitUnmoved };
+  return { at: (i) => ts[i]!, move, relink: () => move(last, ts[last]!), fit, refit, refitUnmoved };
 }
