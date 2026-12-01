@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { layoutSpec, PANE_CANVASES } from '@codechart/core';
 import { renderHtml } from '../../src/render/web/html.js';
 import { edgeChange, edgeOn, fieldsOn, hasNowAfter, nodeOn } from '../../src/render/web/states.js';
@@ -190,5 +190,168 @@ describe('Now and After HTML', () => {
     expect(out).toContain('id="canvas"');
     expect(out).not.toContain('class="edge edge-');
     expect(out).toContain('role: text → enum');
+  });
+});
+
+describe('the side panel of a Now / After page', () => {
+  const open = () => {
+    if (!('escape' in CSS)) {
+      (CSS as { escape?: (s: string) => string }).escape = (s) => s.replace(/([^\w-])/g, '\\$1');
+    }
+    document.documentElement.innerHTML = page.replace(/^[\s\S]*?<html[^>]*>/i, '').replace(/<\/html>\s*$/i, '');
+    for (const s of document.querySelectorAll('script')) if (s.type !== 'application/json') new Function(s.textContent ?? '')();
+  };
+  const toggle = () => document.querySelector<HTMLElement>('#panel-toggle')!;
+  // happy-dom does no layout: a canvas is 1200 wide with the panel hidden and 800 with it shown.
+  const stubWidth = () =>
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, document.querySelector<HTMLElement>('#side')!.hidden ? 1200 : 800, 600));
+  const transforms = () => [...document.querySelectorAll('.viewport')].map((v) => v.getAttribute('transform'));
+  // happy-dom's WheelEvent drops clientX/clientY from its init, which would zoom around NaN.
+  const wheelOn = (canvas: Element) => {
+    const e = new WheelEvent('wheel', { deltaY: -240, bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clientX', { value: 300 });
+    Object.defineProperty(e, 'clientY', { value: 250 });
+    canvas.dispatchEvent(e);
+  };
+  const drag = (canvas: Element, ...moves: { x: number; y: number }[]) => {
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: 10, clientY: 10, bubbles: true }));
+    for (const m of moves) window.dispatchEvent(new PointerEvent('pointermove', { clientX: m.x, clientY: m.y }));
+    window.dispatchEvent(new PointerEvent('pointerup'));
+  };
+  const link = () => document.querySelector<HTMLElement>('#link-toggle')!;
+  const parse = (el: Element) => {
+    const m = /^translate\(([-\d.e+]+),([-\d.e+]+)\) scale\(([-\d.e+]+)\)$/.exec(el.getAttribute('transform') ?? '');
+    if (!m) throw new Error(`unexpected transform: ${el.getAttribute('transform')}`);
+    return { x: Number(m[1]), y: Number(m[2]), k: Number(m[3]) };
+  };
+  const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+  afterEach(() => {
+    localStorage.removeItem('codechart.panel.collapsed');
+    localStorage.removeItem('codechart.panel.panes.collapsed');
+    localStorage.removeItem('codechart.panes.linked');
+    vi.restoreAllMocks();
+  });
+
+  it('collapsing keeps its own key, and leaves the single-map key alone', () => {
+    open();
+    toggle().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(true);
+    expect(localStorage.getItem('codechart.panel.panes.collapsed')).toBe('1');
+    expect(localStorage.getItem('codechart.panel.collapsed')).toBeNull();
+  });
+
+  it('the single-map key does not collapse it', () => {
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    open();
+    expect(document.querySelector<HTMLElement>('aside')!.hidden).toBe(false);
+    expect(toggle().textContent).toBe('Hide panel');
+  });
+
+  it('a link switch with nothing moved refits the panes to the new width', () => {
+    stubWidth();
+    localStorage.clear();
+    open();
+    const link = () => document.querySelector<HTMLElement>('#link-toggle')!;
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    const collapsed = transforms();
+    localStorage.clear();
+    localStorage.setItem('codechart.panel.panes.collapsed', '1');
+    open();
+    expect(transforms()).toEqual(collapsed);
+  });
+
+  it('a pane dragged out and back to its fit, then relinked, collapses as one unit', () => {
+    stubWidth();
+    localStorage.clear();
+    open();
+    const canvases = [...document.querySelectorAll<HTMLElement>('.canvas')];
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // separate panes
+    const fitted = transforms()[1];
+    drag(canvases[1]!, { x: 70, y: 40 }, { x: 10, y: 10 }); // +60/+30, then back to exactly its fitted transform
+    expect(transforms()).toEqual([fitted, fitted]);
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // relinked: the round trip left the pane moved since its fit
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    const [left, right] = transforms();
+    expect(right).toBe(left);
+    // The linked pair is one moved unit, so neither pane refits: both keep the fitted transform they had before the toggle.
+    expect([left, right]).toEqual([fitted, fitted]);
+    localStorage.clear();
+    open(); // a fresh mount with the panel shown fits to the same transform
+    expect(transforms()).toEqual([fitted, fitted]);
+  });
+
+  it('panes panned apart and relinked keep one moved transform through a collapse', () => {
+    stubWidth();
+    localStorage.clear();
+    open();
+    const canvases = [...document.querySelectorAll<HTMLElement>('.canvas')];
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // separate panes
+    drag(canvases[1]!, { x: 70, y: 40 }); // a real move, no drag back
+    const [, panned] = transforms();
+    expect(panned).not.toBe(transforms()[0]);
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true })); // relinked: both take the panned transform
+    expect(transforms()).toEqual([panned, panned]);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    expect(transforms()).toEqual([panned, panned]);
+  });
+
+  it('with separate panes, a collapse refits the unmoved left pane and keeps the zoomed right one', () => {
+    stubWidth();
+    localStorage.clear();
+    open();
+    document.querySelector<HTMLElement>('#link-toggle')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const [leftBefore, rightBefore] = transforms();
+    wheelOn(document.querySelectorAll('.canvas')[1]!);
+    const [leftAfterWheel, rightZoomed] = transforms();
+    expect(leftAfterWheel).toBe(leftBefore);
+    expect(rightZoomed).not.toBe(rightBefore);
+    expect(rightZoomed).not.toContain('NaN');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    const [left, right] = transforms();
+    expect(right).toBe(rightZoomed);
+    localStorage.clear();
+    localStorage.setItem('codechart.panel.panes.collapsed', '1');
+    open();
+    expect(left).toBe(transforms()[0]);
+  });
+
+  it('a glide on one separate pane reaches its target through a refit of the other', () => {
+    stubWidth();
+    localStorage.clear();
+    const frames: FrameRequestCallback[] = [];
+    let now = 0;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(((cb: FrameRequestCallback) => { frames.push(cb); return frames.length; }) as typeof requestAnimationFrame);
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const flush = (ms: number) => {
+      now += ms;
+      for (const cb of frames.splice(0)) cb(now);
+    };
+    open();
+    document.querySelector<HTMLElement>('#link-toggle')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); // separate panes
+    // A node drawn in one pane only (a new or removed one), so the glide runs on that pane alone.
+    const g = document.querySelector<SVGGraphicsElement>('.node[data-id="teams"], .node[data-id="legacy"]')!;
+    const canvases = [...document.querySelectorAll<HTMLElement>('.canvas')];
+    const glidePane = canvases.findIndex((c) => c.contains(g));
+    expect(glidePane).toBeGreaterThanOrEqual(0);
+    const other = 1 - glidePane;
+    g.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const startWidth = 800;
+    const b = g.getBBox();
+    const k = Math.min(1.5, (startWidth * 0.35) / (b.width || 1), (600 * 0.35) / (b.height || 1));
+    const target = { k, x: startWidth / 2 - (b.x + b.width / 2) * k, y: 600 / 2 - (b.y + b.height / 2) * k };
+    document.querySelector<HTMLElement>('#nav-focus')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flush(50);
+    const mid = parse(document.querySelectorAll('.viewport')[glidePane]!);
+    expect(mid).not.toEqual(target);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\' }));
+    // The other pane is unmoved, so it is refitted to the collapsed width.
+    const otherNow = parse(document.querySelectorAll('.viewport')[other]!);
+    expect(r6(otherNow.k)).toBe(r6(Math.min((800 + 400) / 200, 600 / 100, 1)));
+    for (let i = 0; i < 100 && frames.length; i++) flush(50);
+    const end = parse(document.querySelectorAll('.viewport')[glidePane]!);
+    expect({ end: { x: r6(end.x), y: r6(end.y), k: r6(end.k) } }).toEqual({ end: { x: r6(target.x), y: r6(target.y), k: r6(target.k) } });
   });
 });

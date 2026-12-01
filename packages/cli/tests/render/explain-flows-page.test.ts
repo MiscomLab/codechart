@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderHtml } from '../../src/render/web/html.js';
 import { layoutSpec } from '@codechart/core';
 import { validateSpec } from '@codechart/core';
@@ -33,6 +33,11 @@ describe('explain page with flows: tabs', () => {
     expect(shownViews()).toEqual(['components']);
     expect(q<HTMLElement>('#flow-tabs').hidden).toBe(true);
     expect(qa('#flow-tabs button').map((b) => b.textContent)).toEqual(['Create an invoice', 'Send the receipt']);
+  });
+
+  it('the header has the side panel toggle', async () => {
+    mount(await draw());
+    expect(q<HTMLElement>('#panel-toggle').textContent).toBe('Hide panel');
   });
 
   it('the Flows tab shows the first flow and its sub-tabs; the toolbar chips go away', async () => {
@@ -192,6 +197,175 @@ describe('explain page with flows: only the view showing reacts', () => {
     q('.view[data-view="components"] .canvas').dispatchEvent(wheel);
     expect(vp('flow:create')).toBe(before);
     expect(vp('components')).not.toBe(before);
+  });
+});
+
+describe('explain page with flows: refitting around the side panel', () => {
+  // happy-dom does no layout: a canvas is 1200 wide with the panel hidden and 800 with it shown.
+  const stub = () =>
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, q<HTMLElement>('#side').hidden ? 1200 : 800, 600));
+  const vp = (name: string) => q(`.view[data-view="${name}"] .viewport`).getAttribute('transform');
+  const dragBy = (name: string, dx: number, dy: number) => {
+    q(`.view[data-view="${name}"] .canvas`).dispatchEvent(new PointerEvent('pointerdown', { clientX: 100, clientY: 100, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 100 + dx, clientY: 100 + dy }));
+    window.dispatchEvent(new PointerEvent('pointerup'));
+  };
+  // happy-dom's WheelEvent drops clientX/clientY from its init, which would zoom around NaN.
+  const wheelOn = (name: string) => {
+    const e = new WheelEvent('wheel', { deltaY: -240, bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clientX', { value: 300 });
+    Object.defineProperty(e, 'clientY', { value: 250 });
+    q(`.view[data-view="${name}"] .canvas`).dispatchEvent(e);
+  };
+  const parse = (t: string | null) => {
+    const m = /^translate\(([-\d.e+]+),([-\d.e+]+)\) scale\(([-\d.e+]+)\)$/.exec(t ?? '');
+    if (!m) throw new Error(`unexpected transform: ${t}`);
+    return { x: Number(m[1]), y: Number(m[2]), k: Number(m[3]) };
+  };
+  const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
+  afterEach(() => vi.restoreAllMocks());
+
+  it('a moved Components view keeps its transform when the panel is collapsed after a visit to Flows', async () => {
+    stub();
+    mount(await draw());
+    const fitted = vp('components');
+    dragBy('components', 60, 30);
+    const dragged = vp('components');
+    expect(dragged).not.toBe(fitted);
+    click(tab('flows'));
+    click(tab('components'));
+    expect(vp('components')).toBe(dragged);
+    key('\\');
+    expect(q<HTMLElement>('#side').hidden).toBe(true);
+    expect(vp('components')).toBe(dragged);
+  });
+
+  it('a toggle refits the showing unmoved Flows view, and the moved hidden Components view keeps its place', async () => {
+    stub();
+    mount(await draw());
+    dragBy('components', 60, 30);
+    const dragged = vp('components');
+    click(tab('flows'));
+    const shown = vp('flow:create');
+    key('\\');
+    const refitted = vp('flow:create');
+    expect(refitted).not.toBe(shown);
+    click(tab('components'));
+    expect(vp('components')).toBe(dragged);
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(await draw(), false);
+    click(tab('flows'));
+    expect(vp('flow:create')).toBe(refitted);
+  });
+
+  it('the info toggle with the panel already open leaves a moved flow where it is', async () => {
+    stub();
+    mount(await draw());
+    click(tab('flows'));
+    dragBy('flow:create', 60, 30);
+    const dragged = vp('flow:create');
+    click(tab('components'));
+    expect(q<HTMLElement>('#side').hidden).toBe(false);
+    click(q('#info-toggle'));
+    click(tab('flows'));
+    expect(vp('flow:create')).toBe(dragged);
+  });
+
+  it('a zoomed Components view keeps its zoom through a node click and a collapse', async () => {
+    stub();
+    mount(await draw());
+    const fitted = vp('components');
+    wheelOn('components');
+    const zoomed = vp('components');
+    expect(zoomed).not.toBe(fitted);
+    expect(zoomed).not.toContain('NaN');
+    click(el('billing'));
+    key('\\');
+    expect(vp('components')).toBe(zoomed);
+  });
+
+  it('with side by side, a collapse refits the unmoved Flows view and keeps the zoomed Components one', async () => {
+    stub();
+    mount(await draw());
+    const sbs = q<HTMLInputElement>('#sbs-toggle');
+    sbs.checked = true;
+    sbs.dispatchEvent(new Event('change'));
+    expect(shownViews()).toEqual(['components', 'flow:create']);
+    const fittedFlow = vp('flow:create');
+    wheelOn('components');
+    const zoomed = vp('components');
+    expect(zoomed).not.toContain('NaN');
+    key('\\');
+    expect(vp('components')).toBe(zoomed);
+    const refitted = vp('flow:create');
+    expect(refitted).not.toBe(fittedFlow);
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(await draw(), false, '#sbs=1');
+    expect(shownViews()).toEqual(['components', 'flow:create']);
+    expect(vp('flow:create')).toBe(refitted);
+  });
+
+  it('with side by side, a glide on one moved view reaches its target through a collapse', async () => {
+    stub();
+    const frames: FrameRequestCallback[] = [];
+    let now = 0;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(((cb: FrameRequestCallback) => { frames.push(cb); return frames.length; }) as typeof requestAnimationFrame);
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const flush = (ms: number) => {
+      now += ms;
+      for (const cb of frames.splice(0)) cb(now);
+    };
+    mount(await draw());
+    const sbs = q<HTMLInputElement>('#sbs-toggle');
+    sbs.checked = true;
+    sbs.dispatchEvent(new Event('change'));
+    expect(shownViews()).toEqual(['components', 'flow:create']);
+    // A box is drawn in Components only, so the glide runs on that view alone.
+    const g = el('billing');
+    click(g);
+    const startWidth = 800;
+    const b = g.getBBox();
+    const k = Math.min(1.5, (startWidth * 0.35) / (b.width || 1), (600 * 0.35) / (b.height || 1));
+    const target = { k, x: startWidth / 2 - (b.x + b.width / 2) * k, y: 600 / 2 - (b.y + b.height / 2) * k };
+    click(q('#nav-focus')!);
+    flush(50);
+    const mid = parse(vp('components'));
+    expect(mid).not.toEqual(target);
+    key('\\');
+    // The Flows view is unmoved, so it is refitted to the collapsed width.
+    const flow = parse(vp('flow:create'));
+    const dims = (JSON.parse(q('#spec-data').textContent!) as { views: { id: string; width: number; height: number }[] }).views.find((v) => v.id === 'flow:create')!;
+    const fk = Math.min(1200 / dims.width, 600 / dims.height, 1) || 1;
+    expect({ flow: { x: r6(flow.x), y: r6(flow.y), k: r6(flow.k) } }).toEqual({ flow: { x: r6((1200 - dims.width * fk) / 2), y: r6((600 - dims.height * fk) / 2), k: r6(fk) } });
+    for (let i = 0; i < 100 && frames.length; i++) flush(50);
+    const end = parse(vp('components'));
+    expect({ end: { x: r6(end.x), y: r6(end.y), k: r6(end.k) } }).toEqual({ end: { x: r6(target.x), y: r6(target.y), k: r6(target.k) } });
+  });
+
+  it('an unmoved hidden Components view refits to the collapsed width when shown again', async () => {
+    stub();
+    mount(await draw());
+    click(tab('flows'));
+    key('\\');
+    click(tab('components'));
+    const got = vp('components');
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(await draw(), false);
+    expect(got).toBe(vp('components'));
+  });
+
+  it('views: move Components, resize on Flows, back to Components, then \\ refits it', async () => {
+    stub();
+    mount(await draw());
+    wheelOn('components');
+    click(tab('flows'));
+    window.dispatchEvent(new Event('resize'));
+    click(tab('components'));
+    key('\\');
+    const got = vp('components');
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(await draw(), false);
+    expect(got).toBe(vp('components'));
   });
 });
 

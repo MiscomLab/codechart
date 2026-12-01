@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parseDiff, type Preview } from '../../src/render/preview.js';
 import { changesHtml } from '../../src/render/web/changes.js';
 import { CSS } from '../../src/render/web/styles.js';
@@ -459,5 +459,20 @@ describe('unchanged-line gaps in the panel', () => {
     expect(q('#panel .cgap').classList.contains('open')).toBe(true);
     click(q('#panel .pg-expand'));
     expect(q('#panel .gap-run').getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+describe('the side panel of a diff page', () => {
+  afterEach(() => localStorage.removeItem('codechart.panel.collapsed'));
+
+  it('collapses with the key, and the hunk keys still work on the hidden panel', () => {
+    mount(withDiffs());
+    click(node('tbl.orders'));
+    expect(q('#panel-toggle')).not.toBeNull();
+    key('\\');
+    expect(q<HTMLElement>('aside').hidden).toBe(true);
+    key('n');
+    expect(current()).toEqual([0]);
+    expect(folded()[0]).toBe(false);
   });
 });

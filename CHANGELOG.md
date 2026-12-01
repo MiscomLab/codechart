@@ -4,6 +4,10 @@ What's new in each codechart release. Update with `codechart update`; the [relea
 
 ## Unreleased
 
+### New
+
+- The side panel of a map, flow or changes page can be hidden with the `Hide panel` header button or the `\` key, which gives the map the room; the choice is remembered per page kind. Opening the page info, a header check result or a note with `c` shows it again. ([Pages](docs/page.md#the-node-panel))
+
 ### Changed
 
 - A TypeScript or JavaScript call draws no arrow when the called name (for `ns.f()`, the receiver) is also bound in a function around it: a parameter, destructuring, catch binding, loop variable, local class, enum, or import alias, or a later write. A function declared, or held in a `const`/`let`/`var`, directly in the enclosing function's body keeps its arrow for a bare call in that body (a receiver such as `ns.f()` stays name-only, and a generator value gets no such exemption). The rule is conservative: it may lose a correct arrow, never draw a wrong one, and such calls are `name-only` with `shadowed: true`. Python proves the same for `type` aliases inside functions. A file that throws while parsing or linking is skipped and reported as `failed` instead of failing the whole index. ([Calls: what is not resolved](packages/core/README.md))
