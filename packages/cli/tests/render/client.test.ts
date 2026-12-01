@@ -132,7 +132,11 @@ describe('the side panel', () => {
   };
   const clickToggle = () => toggleBtn().dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
+  let raf: { mockRestore: () => void } | undefined;
+
   afterEach(() => {
+    raf?.mockRestore();
+    raf = undefined;
     for (const k of ['codechart.panel.collapsed', 'codechart.panel.panes.collapsed', 'codechart.panel', 'codechart.panel.panes']) localStorage.removeItem(k);
     vi.restoreAllMocks();
   });
@@ -210,6 +214,77 @@ describe('the side panel', () => {
     mount(page);
     expect(aside().hidden).toBe(false);
     expect(toggleBtn().textContent).toBe('Hide panel');
+  });
+
+  // happy-dom does no layout: the map's svg is 1200 wide with the panel hidden and 800 with it shown.
+  const stubCanvasWidth = () =>
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, q<HTMLElement>('#side').hidden ? 1200 : 800, 600));
+  const transform = () => q('.viewport').getAttribute('transform');
+
+  it('refits the map when the button brings the panel back', () => {
+    stubCanvasWidth();
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(page);
+    const collapsed = transform();
+    clickToggle();
+    const expanded = transform();
+    expect(expanded).not.toBe(collapsed);
+    localStorage.removeItem('codechart.panel.collapsed');
+    mount(page);
+    expect(transform()).toBe(expanded);
+  });
+
+  it('refits the map when the \\ key hides the panel', () => {
+    stubCanvasWidth();
+    mount(page);
+    press('\\');
+    expect(aside().hidden).toBe(true);
+    const collapsed = transform();
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(page);
+    expect(transform()).toBe(collapsed);
+  });
+
+  it('keeps a moved view through a collapse and a show', () => {
+    stubCanvasWidth();
+    mount(page);
+    const fitted = transform();
+    // happy-dom's WheelEvent drops clientX/clientY from its init, which would zoom around NaN.
+    const wheel = new WheelEvent('wheel', { deltaY: -240, bubbles: true, cancelable: true });
+    Object.defineProperty(wheel, 'clientX', { value: 300 });
+    Object.defineProperty(wheel, 'clientY', { value: 250 });
+    q<HTMLElement>('.canvas').dispatchEvent(wheel);
+    const moved = transform();
+    expect(moved).not.toBe(fitted);
+    expect(moved).not.toContain('NaN');
+    press('\\');
+    expect(transform()).toBe(moved);
+    press('\\');
+    expect(transform()).toBe(moved);
+  });
+
+  it('the info toggle with the panel already open leaves a moved map where it is', () => {
+    stubCanvasWidth();
+    mount(page);
+    q<HTMLElement>('.canvas').dispatchEvent(new PointerEvent('pointerdown', { clientX: 100, clientY: 100, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 160, clientY: 130 }));
+    window.dispatchEvent(new PointerEvent('pointerup'));
+    const moved = transform();
+    expect(moved).not.toContain('NaN');
+    expect(aside().hidden).toBe(false);
+    q<HTMLElement>('#info-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(transform()).toBe(moved);
+  });
+
+  it('refits the map when showPanel brings the panel back for page info', () => {
+    stubCanvasWidth();
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(page);
+    q<HTMLElement>('#info-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const expanded = transform();
+    localStorage.removeItem('codechart.panel.collapsed');
+    mount(page);
+    expect(transform()).toBe(expanded);
   });
 
   it('a storage that throws still shows the panel and still collapses it', () => {
@@ -334,5 +409,49 @@ describe('the side panel', () => {
     clickToggle();
     node('tbl.orders').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(aside().hidden).toBe(true);
+  });
+
+  it('a single map: zoom, window resize, then \\ refits', () => {
+    stubCanvasWidth();
+    mount(page);
+    // happy-dom's WheelEvent drops clientX/clientY from its init, which would zoom around NaN.
+    const wheel = new WheelEvent('wheel', { deltaY: -240, bubbles: true, cancelable: true });
+    Object.defineProperty(wheel, 'clientX', { value: 300 });
+    Object.defineProperty(wheel, 'clientY', { value: 250 });
+    q<HTMLElement>('.canvas').dispatchEvent(wheel);
+    window.dispatchEvent(new Event('resize'));
+    press('\\');
+    const got = transform();
+    localStorage.setItem('codechart.panel.collapsed', '1');
+    mount(page);
+    expect(got).toBe(transform());
+  });
+
+  it('a pending zoom-to-node glide is stopped by the refit', () => {
+    stubCanvasWidth();
+    const frames: FrameRequestCallback[] = [];
+    raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => (frames.push(cb), frames.length));
+    mount(page);
+    q<HTMLElement>('.node').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    q<HTMLElement>('#nav-focus').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    press('\\');
+    const refit = transform();
+    for (let i = 0; i < 50 && frames.length; i++) frames.shift()!(performance.now() + 10_000);
+    expect(transform()).toBe(refit);
+  });
+
+  it('a running glide on the (only, moved) map reaches its target through a toggle', () => {
+    stubCanvasWidth();
+    const frames: FrameRequestCallback[] = [];
+    raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => (frames.push(cb), frames.length));
+    mount(page);
+    q<HTMLElement>('.node').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    q<HTMLElement>('#nav-focus').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    frames.shift()!(performance.now() + 1);
+    const mid = transform();
+    press('\\');
+    expect(transform()).toBe(mid);
+    for (let i = 0; i < 50 && frames.length; i++) frames.shift()!(performance.now() + 10_000);
+    expect(transform()).not.toBe(mid);
   });
 });

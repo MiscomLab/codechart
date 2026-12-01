@@ -52,8 +52,8 @@ export function showPanel(): void {
   openPanel?.();
 }
 
-/** The header button and the `\` key that hide the panel; the choice is remembered per page kind. */
-export function initPanelToggle(): void {
+/** The header button and the `\` key that hide the panel; the choice is remembered per page kind. `onToggle` runs after a toggle, not for the saved state on load. */
+export function initPanelToggle(onToggle: () => void): void {
   const aside = document.getElementById('side')!;
   const handle = document.getElementById('resize')!;
   const btn = document.getElementById('panel-toggle')!;
@@ -69,10 +69,15 @@ export function initPanelToggle(): void {
     if (leaving) btn.focus();
     if (remember) save(key, open ? '0' : '1');
   };
-  const toggle = () => set(collapsed(), true);
+  const toggle = () => {
+    set(collapsed(), true);
+    onToggle();
+  };
   set(load(key) !== '1', false);
   openPanel = () => {
-    if (collapsed()) set(true, true);
+    if (!collapsed()) return;
+    set(true, true);
+    onToggle();
   };
   btn.addEventListener('click', toggle);
   window.addEventListener('keydown', (e) => {
