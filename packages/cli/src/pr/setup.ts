@@ -147,17 +147,58 @@ function branchRule(job: string): string {
   return job.replace(MR_RULE, BRANCH_RULE);
 }
 
-// The whole condition must be this test (optionally in one pair of parentheses), not a compound that contains it.
-const MR_SOURCE = /^\s*\(?\s*\$CI_PIPELINE_SOURCE\s*==\s*["']merge_request_event["']\s*\)?\s*$/;
+// The whole condition (or a top-level `||` part) must be this test, not a compound that contains it.
+const MR_SOURCE = /^\s*\$CI_PIPELINE_SOURCE\s*==\s*["']merge_request_event["']\s*$/;
 // A bare truthy test of the MR variable, not a comparison against another value and not a negation.
-const MR_VARIABLE = /^\s*\(?\s*\$(?:CI_MERGE_REQUEST_IID|CI_MERGE_REQUEST_ID)\s*\)?\s*$/;
+const MR_VARIABLE = /^\s*\$(?:CI_MERGE_REQUEST_IID|CI_MERGE_REQUEST_ID)\s*$/;
+
+/** The index of the quote or slash that closes the literal at `at`, or -1 when none starts there. */
+function literalEnd(text: string, at: number): number {
+  const c = text[at]!,
+    end = c === '"' || c === "'" ? c : c === '/' && /[=!]~\s*$/.test(text.slice(0, at)) ? '/' : '';
+  if (!end) return -1;
+  for (let i = at + 1; i < text.length; i += 1) {
+    if (text[i] === '\\') i += 1;
+    else if (text[i] === end) return i;
+  }
+  // Past the end marks an unterminated literal; -1 means no literal starts here.
+  return text.length;
+}
+
+/** Split at top-level `||`, skipping strings and regexes; undefined when it cannot be read safely. */
+function scanCondition(text: string): { parts: string[]; wrapped: boolean } | undefined {
+  const parts: string[] = [];
+  let depth = 0, start = 0, openedAt = -1, wrapped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]!, end = literalEnd(text, i);
+    if (end === text.length) return undefined;
+    if (end >= 0) { i = end; continue; }
+    if (c === '(') { if (depth === 0) openedAt = i; depth += 1; }
+    else if (c === ')') {
+      if (--depth < 0) return undefined;
+      if (depth === 0 && i === text.length - 1 && openedAt === 0) wrapped = true;
+    } else if (c === '|' && text[i + 1] === '|' && depth === 0) {
+      parts.push(text.slice(start, i)); i += 1; start = i + 1;
+    }
+  }
+  if (depth !== 0) return undefined;
+  parts.push(text.slice(start));
+  return { parts, wrapped };
+}
+
+/** True when the condition covers every MR pipeline: the whole is the MR test, or a top-level `||` part is. */
+function coversEveryMr(condition: string): boolean {
+  const text = condition.trim(), scan = scanCondition(text);
+  if (scan?.wrapped) return coversEveryMr(text.slice(1, -1));
+  return scan && scan.parts.length > 1 ? scan.parts.some(coversEveryMr) : MR_SOURCE.test(text) || MR_VARIABLE.test(text);
+}
 
 /** True when a workflow rule can match a merge request pipeline. */
 function appliesToMr(rule: unknown): boolean {
   if (typeof rule !== 'object' || rule === null) return false;
   const { if: condition } = rule as { if?: unknown };
   if (condition === undefined) return true;
-  return typeof condition === 'string' && (MR_SOURCE.test(condition) || MR_VARIABLE.test(condition));
+  return typeof condition === 'string' && coversEveryMr(condition);
 }
 
 /** True when GitLab's first matching workflow rule turns merge request pipelines off. */

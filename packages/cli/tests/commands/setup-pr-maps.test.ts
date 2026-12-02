@@ -250,6 +250,81 @@ describe('buildPlan', () => {
       ).toEqual(BRANCH);
     });
 
+    /** One rule with `condition` and `when`, then the `when: always` fallback every test uses. */
+    const workflowWithRule = (condition: string, when: 'never' | 'always' = 'never'): string =>
+      `workflow:\n  rules:\n    - if: '${condition.replace(/'/g, "''")}'\n      when: ${when}\n    - when: always\n`;
+
+    it.each([
+      ['1: the MR test first in a ||', '$CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG', 'never', BRANCH],
+      ['2: the MR test second in a ||', '$CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      ['3: && binds tighter than ||', '$A && $B || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      ['4: a bare MR variable in a ||', '$CI_MERGE_REQUEST_IID || $CI_COMMIT_TAG', 'never', BRANCH],
+      ['5: one outer pair wraps the ||', '($CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG)', 'never', BRANCH],
+      ['6: parentheses inside prevent a split', '($CI_PIPELINE_SOURCE == "merge_request_event" || $A) && $B', 'never', MR],
+      ['7: no part is exactly the MR test', '$CI_PIPELINE_SOURCE == "merge_request_event" && $X || $Y', 'never', MR],
+      ['8: no spaces around == and ||', '$CI_PIPELINE_SOURCE=="merge_request_event"||$CI_COMMIT_TAG', 'never', BRANCH],
+      [
+        '10: a || that applies with when: always keeps MR pipelines',
+        '$CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG',
+        'always',
+        MR,
+      ],
+      [
+        '11: a parenthesised branch condition in a ||',
+        '($CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS) || $CI_PIPELINE_SOURCE == "merge_request_event"',
+        'never',
+        BRANCH,
+      ],
+      ['12: both parts parenthesised', '($CI_COMMIT_TAG) || ($CI_PIPELINE_SOURCE == "merge_request_event")', 'never', BRANCH],
+      ['13: two outer pairs still wrap one ||', '(($CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG))', 'never', BRANCH],
+      ['14: a parenthesised || then another part', '($CI_PIPELINE_SOURCE == "merge_request_event" || $A) || $B', 'never', BRANCH],
+      [
+        '15: a regex before the ||',
+        '$CI_COMMIT_BRANCH =~ /^(main|dev)$/ || $CI_PIPELINE_SOURCE == "merge_request_event"',
+        'never',
+        BRANCH,
+      ],
+      ['16: a || with no MR part stays MR-only', '$CI_COMMIT_TAG || $CI_COMMIT_BRANCH', 'never', MR],
+      ['17: || inside a string does not split', '$CI_COMMIT_MESSAGE == "a || b" || $CI_COMMIT_TAG', 'never', MR],
+      ['18: parenthesised MR test && parenthesised other', '($CI_PIPELINE_SOURCE == "merge_request_event") && ($A)', 'never', MR],
+      ['19: a paren inside a regex is ignored', '$X =~ /\\(/ || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      ['20: || inside a regex does not split', '$X =~ /a|| $CI_MERGE_REQUEST_IID ||b/', 'never', MR],
+      [
+        '21: a paren inside a string is ignored',
+        '$CI_COMMIT_MESSAGE == "(" || $CI_PIPELINE_SOURCE == "merge_request_event"',
+        'never',
+        BRANCH,
+      ],
+      ['22: an escaped quote stays in the string', '$X == "a\\"b" || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      ['23: an escaped slash stays in the regex', '$X =~ /(a\\/b)/ || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      ['24: an escaped slash hides || in the regex', '$X =~ /a\\/|| $CI_MERGE_REQUEST_IID ||b/', 'never', MR],
+      [
+        '25: a paren in a !~ regex is ignored',
+        '$X !~ /\\(/ || $CI_PIPELINE_SOURCE == "merge_request_event"',
+        'never',
+        BRANCH,
+      ],
+      ['26: || inside a !~ regex does not split', '$X !~ /a|| $CI_MERGE_REQUEST_IID ||b/', 'never', MR],
+      ['27: a single-quoted string hides ||', "$X == 'a || $CI_MERGE_REQUEST_IID || b'", 'never', MR],
+      ['28: no space between !~ and the regex', '$X !~/\\(/ || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      [
+        '29: single-quoted MR source test in a ||',
+        "$CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_TAG",
+        'never',
+        BRANCH,
+      ],
+      [
+        '30: a compound after the MR part does not matter',
+        '$CI_PIPELINE_SOURCE == "merge_request_event" || $X && $Y',
+        'never',
+        BRANCH,
+      ],
+      ['31: regex flags after the regex', '$X =~ /(a)/i || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
+      ['32: an unterminated string falls back', '$CI_PIPELINE_SOURCE == "merge_request_event" || $X == "abc', 'never', MR],
+    ] as [string, string, 'never' | 'always', unknown][])('%s', (_name, condition, when, expected) => {
+      expect(rulesOf(workflowWithRule(condition, when))).toEqual(expected);
+    });
+
     it('an empty rule list changes nothing', () => {
       expect(rulesOf('workflow:\n  rules: []\n')).toEqual(MR);
     });
