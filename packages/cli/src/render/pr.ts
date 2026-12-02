@@ -78,12 +78,34 @@ export const BLOCK_START = '<!-- codechart:start -->';
 export const BLOCK_END = '<!-- codechart:end -->';
 export const SPEC_OPEN = '<!-- codechart spec';
 
+/** The line under the image that a page link replaces; without one, it says how to draw the page locally. */
+export const PAGE_PLACEHOLDER = 'Interactive map with code previews: run `codechart` locally.';
+
 // `-->` or `--!>` inside a JSON string would end the HTML comment early.
 const specComment = (spec: Spec): string =>
   `${SPEC_OPEN}\n${JSON.stringify(spec).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}\n-->`;
 
 /** `url` as a Markdown link target: spaces and parentheses would end it. */
 export const imageHref = (url: string): string => encodeURI(url).replace(/[()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/** The placeholder line with its line ending on either side, so a description with CRLF line endings links too. */
+const PAGE_LINE = new RegExp(`(\\r?\\n)${PAGE_PLACEHOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\r?\\n)`);
+
+/**
+ * `body` with the page placeholder line of its codechart section replaced by a link to `url`; the lines around
+ * the section stay as written. Undefined when there is no section, or it has no placeholder line left.
+ */
+export function withPageLink(body: string, url: string): string | undefined {
+  const start = body.indexOf(BLOCK_START);
+  const end = body.indexOf(SPEC_OPEN, start);
+  if (start < 0 || end < 0) return undefined;
+  const section = body.slice(start, end);
+  const found = PAGE_LINE.exec(section);
+  if (!found) return undefined;
+  const link = `${found[1]}[Open the interactive map](${imageHref(url)}) with code previews${found[2]}`;
+  // A function, so a `$&` or `$1` in the URL stays as written.
+  return body.slice(0, start) + section.replace(PAGE_LINE, () => link) + body.slice(end);
+}
 
 /** The collapsed section an agent or CI puts in a PR or MR description, around the map image at `imageUrl`. */
 export function prBlock(spec: Spec, check: MapCheck | undefined, imageUrl: string): string {
@@ -98,6 +120,8 @@ export function prBlock(spec: Spec, check: MapCheck | undefined, imageUrl: strin
     [counts, checkHeadline(check)].filter(Boolean).join(' · '),
     '',
     `[![${md(spec.title)}](${url})](${url})`,
+    '',
+    PAGE_PLACEHOLDER,
   ];
   const checks = checkLines(spec, check);
   if (checks.length) parts.push('', ...checks);
@@ -109,7 +133,7 @@ export function prBlock(spec: Spec, check: MapCheck | undefined, imageUrl: strin
     '',
     '</details>',
     '',
-    `Key: ${KEY}. Interactive map with code previews: run \`codechart\` locally.`,
+    `Key: ${KEY}.`,
     '',
     '</details>',
     '',

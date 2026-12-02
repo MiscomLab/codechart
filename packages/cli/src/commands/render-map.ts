@@ -9,6 +9,7 @@ import { driftBlock } from '../render/terminal/drift-lines.js';
 import { selectTerminalNodes } from '../render/terminal/select.js';
 import { markdownBlock } from '../render/markdown.js';
 import { writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { prBlock, renderSvg } from '../render/pr.js';
 import { nodePreviews } from '../render/preview.js';
 import { ghostsFor } from '../render/web/drift-html.js';
@@ -42,11 +43,21 @@ const checkOf = (spec: Spec, ctx: RenderContext): MapCheck | ExplainCheck => {
   return spec.flows?.length ? checkExplain(spec, ctx.root, opts) : checkMapNodes(spec, ctx.root, opts);
 };
 
+/** The page a PR or MR section links to: the map with its panels, omission boxes and, with a diff, code previews; no review notes. */
+async function writePrPage(spec: Spec, ctx: RenderContext, check: MapCheck | ExplainCheck, file: string): Promise<void> {
+  const gaps = 'views' in check ? [] : gapBoxes(spec, check, []);
+  const previews = ctx.diff ? nodePreviews(spec, ctx.root, ctx.diff, diffRange(ctx.root, ctx.selection), check.found, ctx.cwd) : undefined;
+  const repo = ctx.env.CI_PROJECT_PATH ?? ctx.env.GITHUB_REPOSITORY ?? basename(ctx.root);
+  const html = renderHtml(spec, await layoutSpec(withGaps(spec, gaps)), { generatedAt: ctx.now, repo, theme: 'auto' }, await laidOut(check), { previews, gaps });
+  writeFileSync(file, html, { mode: 0o600 });
+}
+
 export async function renderMap(spec: Spec, ctx: RenderContext): Promise<Rendered> {
   const { root, diff } = ctx;
   const check = { ...checkOf(spec, ctx), ...(ctx.diffUnchecked && { diffUnchecked: true }) };
   if (ctx.pr) {
     writeFileSync(ctx.pr.svg, renderSvg(spec, await layoutSpec(spec, DESCRIPTION_CANVASES), check), { mode: 0o600 });
+    if (ctx.pr.page) await writePrPage(spec, ctx, check, ctx.pr.page);
     return { text: prBlock(spec, check, ctx.pr.imageUrl), check };
   }
   const { hidden } = selectTerminalNodes(spec, ctx.maxNodes);

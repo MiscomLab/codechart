@@ -8,12 +8,19 @@ export interface Review {
   base: string;
   /** The commit this run checks; a later push makes it stale. */
   head: string;
+  /** The page's file name in PAGE_DIR, per PR or MR. */
+  pageName: string;
   /** The description and head commit as they are now, not as the run started. */
   current(): Promise<{ body: string; head: string }>;
   setBody(body: string): Promise<void>;
   /** Stores the SVG where the description can load it, for readers with access to the repo; returns its URL. */
   publish(svg: string): Promise<string>;
+  /** Where the CI publishes the page as an artifact the description can link; undefined on GitHub, whose URL exists only after the upload. */
+  pageUrl(): string | undefined;
 }
+
+/** The folder `--page` writes the page and its spec to, for the CI job to publish as one artifact. */
+export const PAGE_DIR = 'codechart-map';
 
 type Env = NodeJS.ProcessEnv;
 type Fetch = typeof fetch;
@@ -45,6 +52,7 @@ export function githubReview(env: Env, cwd: string, fetchFn: Fetch = fetch): Rev
     name: `PR #${pr.number}`,
     base: pr.base.sha,
     head: pr.head.sha,
+    pageName: `pr-${pr.number}`,
     current: async () => {
       const now = (await (await call(fetchFn, api, { headers }, 'reading the PR')).json()) as { body: string | null; head: { sha: string } };
       return { body: now.body ?? '', head: now.head.sha };
@@ -59,6 +67,8 @@ export function githubReview(env: Env, cwd: string, fetchFn: Fetch = fetch): Rev
       run(cwd, ['push', '--force', 'origin', `${commit}:refs/codechart/pr-${pr.number}`]);
       return `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${repo}/raw/${commit}/map.svg`;
     },
+    // actions/upload-artifact names its URL only after the upload; `--page-url` gets the URL from the workflow step.
+    pageUrl: () => undefined,
   };
 }
 
@@ -67,10 +77,12 @@ function mrReview(env: Env, iid: string, base: string, head: string, fetchFn: Fe
   const project = `${need(env, 'CI_API_V4_URL')}/projects/${need(env, 'CI_PROJECT_ID')}`;
   const headers = { 'private-token': need(env, 'CODECHART_GITLAB_TOKEN') };
   const mr = `${project}/merge_requests/${iid}`;
+  const pageName = `mr-${iid}`;
   return {
     name: `MR !${iid}`,
     base,
     head,
+    pageName,
     current: async () => {
       const now = (await (await call(fetchFn, mr, { headers }, 'reading the MR')).json()) as { description: string | null; sha: string };
       return { body: now.description ?? '', head: now.sha };
@@ -85,6 +97,8 @@ function mrReview(env: Env, iid: string, base: string, head: string, fetchFn: Fe
       // A project-relative /uploads/... path: GitLab serves it to readers with access to the project.
       return ((await res.json()) as { url: string }).url;
     },
+    // Known before the upload; read lazily so a run without --page needs neither variable.
+    pageUrl: () => `${need(env, 'CI_PROJECT_URL')}/-/jobs/${need(env, 'CI_JOB_ID')}/artifacts/file/${PAGE_DIR}/${pageName}.html`,
   };
 }
 

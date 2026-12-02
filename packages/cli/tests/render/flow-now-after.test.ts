@@ -183,6 +183,7 @@ describe('plan flow terminal', () => {
       root: '/',
       cwd: '/',
       now: new Date(),
+      env: {},
       selection: {},
       saveReview: () => {},
       write: async (build) => {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { MapCheck } from '@codechart/core';
-import { prBlock, renderSvg } from '../../src/render/pr.js';
+import { PAGE_PLACEHOLDER, prBlock, renderSvg, withPageLink } from '../../src/render/pr.js';
 import { viewport } from '../../src/render/web/html.js';
 import { layoutSpec } from '@codechart/core';
 import { validateSpec, type Spec } from '@codechart/core';
@@ -69,6 +69,15 @@ describe('prBlock', () => {
     expect(out).toMatch(/<\/details>\n\n<!-- codechart spec\n\{.*\}\n-->\n<!-- codechart:end -->\n$/);
   });
 
+  it('the page placeholder is a line of its own under the image, and the key line only has the key', () => {
+    const out = prBlock(shop(), undefined, 'https://example.com/map.svg');
+    expect(PAGE_PLACEHOLDER).toBe('Interactive map with code previews: run `codechart` locally.');
+    expect(out).toContain(
+      '[![Invoices for paid orders](https://example.com/map.svg)](https://example.com/map.svg)\n\n' + `${PAGE_PLACEHOLDER}\n\n`,
+    );
+    expect(out).toContain('\nKey: + new · ~ changed · - removed · ◆ config · context.\n');
+  });
+
   it('the check line says how many boxes could not be checked', () => {
     const out = prBlock(shop(), check({ checked: 10, notCheckable: 2 }), 'x');
     expect(out).toContain('\n12 nodes · 4 new · 5 changed · ✓ 10 nodes checked against the code · 2 not checkable\n');
@@ -134,5 +143,56 @@ describe('prBlock', () => {
     const comment = out.slice(out.indexOf('<!-- codechart spec'), out.indexOf('<!-- codechart:end -->'));
     expect(comment.indexOf('-->')).toBe(comment.length - 4);
     expect(JSON.parse(comment.split('\n')[1]!)).toEqual(spec);
+  });
+});
+
+describe('withPageLink', () => {
+  const section = () => prBlock(shop(), undefined, 'old.svg');
+  const url = 'https://example.com/actions/runs/1/artifacts/2';
+
+  it('replaces the placeholder line in the section with the link', () => {
+    const out = withPageLink(`Intro.\n\n${section()}\nOutro.`, url)!;
+    expect(out).toContain(`[Open the interactive map](${url}) with code previews`);
+    expect(out).not.toContain(PAGE_PLACEHOLDER);
+    expect(out.startsWith(`Intro.\n\n${'<!-- codechart:start -->'}`)).toBe(true);
+    expect(out.endsWith('\nOutro.')).toBe(true);
+  });
+
+  it('leaves a line that looks like the placeholder outside the section alone', () => {
+    const out = withPageLink(`${PAGE_PLACEHOLDER}\n\n${section()}\n${PAGE_PLACEHOLDER}\n`, url)!;
+    expect(out.startsWith(`${PAGE_PLACEHOLDER}\n\n`)).toBe(true);
+    expect(out.endsWith(`${PAGE_PLACEHOLDER}\n`)).toBe(true);
+    expect(out.match(/\[Open the interactive map\]/g)).toHaveLength(1);
+  });
+
+  it('is undefined without a section, or when the section already links the page', () => {
+    expect(withPageLink(`Text.\n${PAGE_PLACEHOLDER}\n`, url)).toBeUndefined();
+    const linked = withPageLink(section(), url)!;
+    expect(withPageLink(linked, 'https://x/other')).toBeUndefined();
+  });
+
+  it('encodes a URL that would end the Markdown link', () => {
+    expect(withPageLink(section(), 'https://x/a b(c)')!).toContain('[Open the interactive map](https://x/a%20b%28c%29) with code previews');
+  });
+
+  it('keeps replace() markers in the URL as written', () => {
+    expect(withPageLink(section(), 'https://x/$&$1')!).toContain('[Open the interactive map](https://x/$&$1) with code previews');
+  });
+
+  it('is undefined when the placeholder is only after the section', () => {
+    const linked = withPageLink(section(), url)!;
+    expect(withPageLink(`${linked}\n${PAGE_PLACEHOLDER}\n`, 'https://x/other')).toBeUndefined();
+  });
+
+  it('is undefined when the placeholder is only before the section', () => {
+    const linked = withPageLink(section(), url)!;
+    expect(withPageLink(`${PAGE_PLACEHOLDER}\n\n${linked}`, 'https://x/other')).toBeUndefined();
+  });
+
+  it('links the placeholder line in a CRLF section, keeping its line endings', () => {
+    const crlf = section().replace(/\n/g, '\r\n');
+    const out = withPageLink(`Intro.\r\n\r\n${crlf}\r\nOutro.`, url);
+    expect(out).toContain(`\r\n[Open the interactive map](${url}) with code previews\r\n`);
+    expect(out).not.toContain(PAGE_PLACEHOLDER);
   });
 });

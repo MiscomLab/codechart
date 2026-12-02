@@ -86,12 +86,13 @@ export interface Plan {
 /** The CI file from templates/, running this codechart version, so an upgrade is a change someone reviews. */
 function pinnedTemplate(host: Host, version: string): string {
   const file = host === 'github' ? 'templates/github-workflow.yml' : 'templates/gitlab-ci.yml';
-  return readFileSync(packageFile(file), 'utf8').replace('codechart@latest', `codechart@${version}`);
+  return readFileSync(packageFile(file), 'utf8').replaceAll('codechart@latest', `codechart@${version}`);
 }
 
 const GITHUB_NOTES = [
   'Runs on every push to a pull request that has a codechart map section in its description; others are left alone.',
   'Uses the built-in GITHUB_TOKEN with contents: write (to push the map image to refs/codechart/pr-<n>, never a branch) and pull-requests: write (to update the description). No secret to add.',
+  'Uploads the interactive page as a workflow artifact: anyone with read access to the repo can open it, and the description links it.',
   'Pull requests from forks are skipped: their token is read-only.',
 ];
 
@@ -103,6 +104,7 @@ function gitlabNotes(r: Remote): string[] {
     `  1. Create an access token with api scope, from a user with at least the Developer role: ${base}/-/user_settings/personal_access_tokens?name=codechart&scopes=api`,
     `  2. Add it under Settings > CI/CD > Variables, masked: ${base}/${r.path}/-/settings/ci_cd`,
     'Until the variable exists the job is skipped.',
+    'Uploads the interactive page as a job artifact: readers with access to the project’s artifacts can open it (a page where GitLab Pages is on, else downloaded and opened offline), and the description links it.',
   ];
 }
 
