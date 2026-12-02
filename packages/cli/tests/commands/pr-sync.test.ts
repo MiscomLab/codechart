@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { syncReview, type SyncDeps } from '../../src/commands/pr-sync.js';
@@ -231,6 +231,32 @@ describe('syncReview', () => {
       expect(review.saved).toBeUndefined();
       expect(readFileSync(pageDir(), 'utf8')).toBe('mine');
     });
+
+    it.runIf(process.platform !== 'win32')('never writes through a symlinked page file or sidecar', async () => {
+      mkdirSync(pageDir(), { recursive: true });
+      const html = join(sb.tmp, 'elsewhere.html');
+      const json = join(sb.tmp, 'elsewhere.json');
+      writeFileSync(html, 'x');
+      writeFileSync(json, '{}');
+      symlinkSync(html, join(pageDir(), 'pr-1.html'));
+      symlinkSync(json, join(pageDir(), 'pr-1.json'));
+      const review = fakeReview(`Text.\n\n${section()}`);
+      await sync(review, { page: true });
+      expect(readFileSync(html, 'utf8')).toBe('x');
+      expect(readFileSync(json, 'utf8')).toBe('{}');
+      expect(lstatSync(join(pageDir(), 'pr-1.html')).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(pageDir(), 'pr-1.json')).isSymbolicLink()).toBe(false);
+    });
+
+    it('removes a stale page from an earlier run when this run skips', async () => {
+      mkdirSync(pageDir(), { recursive: true });
+      writeFileSync(join(pageDir(), 'pr-1.html'), 'old');
+      writeFileSync(join(pageDir(), 'pr-1.json'), '{}');
+      const review = fakeReview(`Text.\n\n${section()}`, { body: `Text.\n\n${section()}`, head: 'abcdef123' });
+      expect(await sync(review, { page: true })).toContain('skipped: PR #1 moved on');
+      expect(existsSync(join(pageDir(), 'pr-1.html'))).toBe(false);
+      expect(existsSync(join(pageDir(), 'pr-1.json'))).toBe(false);
+    });
   });
 
   describe('--page in a GitLab branch pipeline', () => {
@@ -365,6 +391,22 @@ describe('syncReview', () => {
       expect(await sync(review, { pageUrl })).toBe('codechart: linked the interactive map page in PR #1\n');
       expect(body).toContain(`[Open the interactive map](${pageUrl}) with code previews`);
       expect(body).not.toContain(PAGE_PLACEHOLDER);
+    });
+
+    it('links from the snapshot it checked, not a second read', async () => {
+      sidecar(spec('src/inv.ts'));
+      const first = `Text.\n\n${section()}`;
+      const edited = `Text.\n\n${section('src/later.ts')}`;
+      let reads = 0;
+      let saved: string | undefined;
+      const review = fakeReview(first, edited);
+      review.current = async () => ({ body: reads++ === 0 ? first : edited, head: 'HEAD' });
+      review.setBody = async (b) => {
+        saved = b;
+      };
+      expect(await sync(review, { pageUrl })).toBe('codechart: linked the interactive map page in PR #1\n');
+      expect(reads).toBe(1);
+      expect(saved).toBe(first.replace(PAGE_PLACEHOLDER, `[Open the interactive map](${pageUrl}) with code previews`));
     });
   });
 });

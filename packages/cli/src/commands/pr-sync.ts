@@ -42,15 +42,22 @@ async function render(spec: unknown, review: Review, placeholder: string, opts: 
   }
 }
 
-/** Why the rendered map must not be saved: a newer push or an edited spec since the run started; undefined when it still fits. */
-async function staleReason(review: Review, spec: unknown): Promise<string | undefined> {
-  const now = await review.current();
+/** A PR or MR as one read returned it. */
+type Snapshot = { body: string; head: string };
+
+/** Why the rendered map must not be saved: a newer push or an edited spec since `now`; undefined when it still fits. */
+function staleIn(review: Review, spec: unknown, now: Snapshot): string | undefined {
   if (now.head !== review.head) return `${review.name} moved on to ${now.head.slice(0, 7)}; the run for it draws the map`;
   if (JSON.stringify(specInDescription(now.body)) !== JSON.stringify(spec)) return `the map spec in ${review.name} changed while drawing; the next push redraws it`;
   return undefined;
 }
 
-/** The page folder, refusing one that could send the write elsewhere: it must be absent or a real directory. */
+/** Why the rendered map must not be saved: a newer push or an edited spec since the run started; undefined when it still fits. */
+async function staleReason(review: Review, spec: unknown): Promise<string | undefined> {
+  return staleIn(review, spec, await review.current());
+}
+
+/** The page folder, refusing one that could send the write elsewhere; a symlinked file in it is removed before writing, never followed. */
 function pageDirFor(cwd: string): string {
   const dir = join(cwd, PAGE_DIR);
   const entry = lstatSync(dir, { throwIfNoEntry: false });
@@ -62,6 +69,12 @@ function pageDirFor(cwd: string): string {
 /** Re-renders and saves the map for one PR or MR; with `page`, also the page and the spec it drew for the CI to publish. */
 async function syncOne(review: Review, opts: CommandOptions, cwd: string, page: boolean): Promise<void> {
   const say = (s: string) => opts.stdout(`codechart: ${s}\n`);
+  // The page folder must only hold this run's page: refuse a path that points elsewhere, then drop an earlier run's files.
+  const pageDir = page ? pageDirFor(cwd) : undefined;
+  if (pageDir !== undefined) {
+    rmSync(join(pageDir, `${review.pageName}.html`), { force: true });
+    rmSync(join(pageDir, `${review.pageName}.json`), { force: true });
+  }
   const spec = specInDescription((await review.current()).body);
   if (spec === undefined) return say(`${review.name} has no codechart map in its description; nothing to do`);
   // Random, so no path or note in the spec can contain it.
@@ -85,8 +98,6 @@ async function syncOne(review: Review, opts: CommandOptions, cwd: string, page: 
       block = linked;
     }
   }
-  // Refuse a page folder that could point elsewhere before the description is saved.
-  const pageDir = page ? pageDirFor(cwd) : undefined;
   await review.setBody(replaceSection((await review.current()).body, block));
   say(`updated the map in ${review.name}`);
   // Only after the description is saved: a failed save leaves no page behind for the CI to upload.
@@ -109,9 +120,11 @@ async function linkPage(review: Review, opts: CommandOptions, cwd: string, url: 
   const say = (s: string) => opts.stdout(`codechart: ${s}\n`);
   const sidecar = readSidecar(cwd, review);
   if (!sidecar) return say('no page drawn in this run; nothing to do');
-  const stale = await staleReason(review, sidecar.spec);
+  // One read: the check and the edit must see the same description.
+  const now = await review.current();
+  const stale = staleIn(review, sidecar.spec, now);
   if (stale) return say(`skipped: ${stale}`);
-  const linked = withPageLink((await review.current()).body, url);
+  const linked = withPageLink(now.body, url);
   if (linked === undefined) return say(`nothing to do in ${review.name}: no map section, or it already links the page`);
   await review.setBody(linked);
   say(`linked the interactive map page in ${review.name}`);

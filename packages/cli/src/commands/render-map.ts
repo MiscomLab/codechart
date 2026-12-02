@@ -48,7 +48,7 @@ async function writePrPage(spec: Spec, ctx: RenderContext, check: MapCheck | Exp
   const gaps = 'views' in check ? [] : gapBoxes(spec, check, []);
   const previews = ctx.diff ? nodePreviews(spec, ctx.root, ctx.diff, diffRange(ctx.root, ctx.selection), check.found, ctx.cwd) : undefined;
   const repo = ctx.env.CI_PROJECT_PATH ?? ctx.env.GITHUB_REPOSITORY ?? basename(ctx.root);
-  const html = renderHtml(spec, await layoutSpec(withGaps(spec, gaps)), { generatedAt: ctx.now, repo, theme: 'auto' }, await laidOut(check), { previews, gaps });
+  const html = renderHtml(spec, await layoutSpec(withGaps(spec, gaps), hasNowAfter(spec) ? PANE_CANVASES : undefined), { generatedAt: ctx.now, repo, theme: 'auto' }, await laidOut(check), { previews, gaps });
   writeFileSync(file, html, { mode: 0o600 });
 }
 

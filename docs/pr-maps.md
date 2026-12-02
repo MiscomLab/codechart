@@ -70,10 +70,10 @@ With `pr-sync --page` the CI job also draws the full HTML page and the descripti
 - **It expires.** GitHub keeps workflow artifacts 90 days by default; GitLab keeps job artifacts per the project's expiry setting ("Keep artifacts from most recent successful jobs" keeps the newest). Each run links its own page, so the description always points at the newest one.
 - **Nothing to draw:** the job uploads nothing — GitHub logs "No files to upload", GitLab "no matching files" — and no description changes. A GitLab job cancelled after saving the page but before the upload leaves a link that 404s until the next push.
 
-`setup-pr-maps` never edits an existing workflow or job, so a setup made before this needs `--page` and the artifact steps added by hand. GitHub: replace the existing `pr-sync` step with these three.
+`setup-pr-maps` never edits an existing workflow or job, so a setup made before this needs `--page` and the artifact steps added by hand. GitHub: replace the existing `pr-sync` step with these three. Replace `VERSION` with the codechart version you pin (one that has `pr-sync --page`), as the setup does.
 
 ```yaml
-      - run: npx --yes codechart@latest pr-sync --page
+      - run: npx --yes codechart@VERSION pr-sync --page
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - id: page
@@ -83,7 +83,7 @@ With `pr-sync --page` the CI job also draws the full HTML page and the descripti
           archive: false
           if-no-files-found: ignore
       - if: steps.page.outputs.artifact-url != ''
-        run: npx --yes codechart@latest pr-sync --page-url "$PAGE_URL"
+        run: npx --yes codechart@VERSION pr-sync --page-url "$PAGE_URL"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PAGE_URL: ${{ steps.page.outputs.artifact-url }}
@@ -93,7 +93,7 @@ GitLab:
 
 ```yaml
   script:
-    - npx --yes codechart@latest pr-sync --page
+    - npx --yes codechart@VERSION pr-sync --page
   artifacts:
     paths:
       - codechart-map/
