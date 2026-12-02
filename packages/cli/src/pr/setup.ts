@@ -147,9 +147,10 @@ function branchRule(job: string): string {
   return job.replace(MR_RULE, BRANCH_RULE);
 }
 
-const MR_SOURCE = /\$CI_PIPELINE_SOURCE\s*==\s*["']merge_request_event["']/;
+// The whole condition must be this test (optionally in one pair of parentheses), not a compound that contains it.
+const MR_SOURCE = /^\s*\(?\s*\$CI_PIPELINE_SOURCE\s*==\s*["']merge_request_event["']\s*\)?\s*$/;
 // A bare truthy test of the MR variable, not a comparison against another value and not a negation.
-const MR_VARIABLE = /^\s*\(*\s*\$(?:CI_MERGE_REQUEST_IID|CI_MERGE_REQUEST_ID)\s*\)*\s*$/;
+const MR_VARIABLE = /^\s*\(?\s*\$(?:CI_MERGE_REQUEST_IID|CI_MERGE_REQUEST_ID)\s*\)?\s*$/;
 
 /** True when a workflow rule can match a merge request pipeline. */
 function appliesToMr(rule: unknown): boolean {

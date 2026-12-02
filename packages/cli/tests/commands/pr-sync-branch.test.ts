@@ -74,7 +74,7 @@ function fakeGitlab(answers: Record<string, Mr[]>, opts: FakeOptions = {}) {
     const list = answers[iid]!;
     const at = Math.min(reads[iid] ?? 0, list.length - 1);
     reads[iid] = (reads[iid] ?? 0) + 1;
-    return new Response(JSON.stringify(list[at]), { status: 200 });
+    return new Response(JSON.stringify({ description: mapSection, ...list[at] }), { status: 200 });
   }) as typeof fetch;
   return { f, calls, puts };
 }
@@ -94,6 +94,9 @@ const envFor = (sha: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv =
 const noWait = async (): Promise<void> => {};
 
 const ready = (sha: string, base = 'b'): Mr => ({ sha, diff_refs: { base_sha: base, head_sha: sha } });
+
+/** MR answers default to a description with a codechart map; pass `description` to test a map-free MR. */
+const mapSection = prBlock(spec('src/inv.ts'), undefined, 'old.svg');
 
 const mrGets = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && c.url.includes('/merge_requests/'));
 const branchGets = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && c.url.includes('/repository/branches/'));
@@ -392,7 +395,8 @@ describe('syncReview in a GitLab branch pipeline', () => {
     return out;
   }
 
-  const cli = (f: typeof fetch, env: NodeJS.ProcessEnv) => runCli({ cwd: sb.repo, home: sb.home, env, fetch: f, wait: noWait }, ['pr-sync']);
+  const cli = (f: typeof fetch, env: NodeJS.ProcessEnv, wait: (ms: number) => Promise<void> = noWait) =>
+    runCli({ cwd: sb.repo, home: sb.home, env, fetch: f, wait }, ['pr-sync']);
 
   it('updates every open MR with its own text, spec and image', async () => {
     const both = fakeGitlab(mrs(), { uploads: ['/uploads/a/map.svg', '/uploads/b/map.svg'] });
@@ -458,7 +462,37 @@ describe('syncReview in a GitLab branch pipeline', () => {
     expect(r.code).toBe(1);
     expect(calls.filter((c) => c.method === 'PUT').map((c) => c.url)).toEqual(['https://gl.example/api/v4/projects/42/merge_requests/11']);
     expect(calls.filter((c) => c.url.endsWith('/uploads'))).toHaveLength(1);
+    expect(mrGets(calls).filter((c) => c.url.endsWith('/merge_requests/9'))).toHaveLength(1);
     expect(puts['9']).toBeUndefined();
+  });
+
+  // GitLab sends `description: null` for an MR with no description.
+  it.each([['text without a map', 'Just text.'], ['no description', null]])('a map-free MR (%s) stops before waiting for diff refs', async (_name, description) => {
+    const waits: number[] = [];
+    const { f, calls } = fakeGitlab({ 7: [{ description, sha: head, diff_refs: null }] });
+    const r = await cli(f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }), async (ms) => void waits.push(ms));
+    expect(r.out).toBe('codechart: MR !7 has no codechart map in its description; nothing to do\n');
+    expect(r.err).toBe('');
+    expect(r.code).toBeUndefined();
+    expect(mrGets(calls)).toHaveLength(1);
+    expect(branchGets(calls)).toEqual([]);
+    expect(waits).toEqual([]);
+    expect(calls.some((c) => c.url.endsWith('/uploads'))).toBe(false);
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
+  it('a map-free MR behind this commit also stops before waiting', async () => {
+    const waits: number[] = [];
+    const { f, calls } = fakeGitlab({ 7: [{ description: 'Just text.', sha: early, diff_refs: { base_sha: 'b', head_sha: early } }] });
+    const r = await cli(f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }), async (ms) => void waits.push(ms));
+    expect(r.out).toBe('codechart: MR !7 has no codechart map in its description; nothing to do\n');
+    expect(r.err).toBe('');
+    expect(r.code).toBeUndefined();
+    expect(mrGets(calls)).toHaveLength(1);
+    expect(branchGets(calls)).toEqual([]);
+    expect(waits).toEqual([]);
+    expect(calls.some((c) => c.url.endsWith('/uploads'))).toBe(false);
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
 
   it('fails when the only MR has no diff yet, without uploading', async () => {

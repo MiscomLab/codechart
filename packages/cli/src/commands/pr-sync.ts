@@ -74,7 +74,8 @@ async function syncBranch(targets: Target[], opts: CommandOptions, cwd: string):
   for (const target of targets) {
     try {
       const resolved = await target.resolve();
-      if ('skip' in resolved) say(`skipped: ${resolved.skip}`);
+      if ('done' in resolved) say(resolved.done);
+      else if ('skip' in resolved) say(`skipped: ${resolved.skip}`);
       else await syncOne(resolved, opts, cwd);
     } catch (e) {
       failed += 1;
@@ -90,6 +91,8 @@ export async function syncReview(opts: CommandOptions, cwd: string, deps: SyncDe
   if (branch) return syncBranch(targets, opts, cwd);
   const resolved = await targets[0]!.resolve();
   if ('skip' in resolved) return opts.stdout(`codechart: skipped: ${resolved.skip}\n`);
+  // Fixed targets never finish early, but the shared type allows it.
+  if ('done' in resolved) return opts.stdout(`codechart: ${resolved.done}\n`);
   return syncOne(resolved, opts, cwd);
 }
 

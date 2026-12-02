@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { specInDescription } from './description.js';
 import { gitRun as run } from './git.js';
 
 /** One PR or MR, as CI sees it: its diff range, its description, and where the map image goes. */
@@ -98,7 +99,7 @@ export function gitlabReview(env: Env, fetchFn: Fetch = fetch): Review {
 /** One MR a branch pipeline should update; resolving it reads the MR to find its diff base. */
 export interface Target {
   name: string;
-  resolve(): Promise<Review | { skip: string }>;
+  resolve(): Promise<Review | { skip: string } | { done: string }>;
 }
 
 interface MrState {
@@ -138,6 +139,10 @@ export function gitlabBranchTargets(env: Env, cwd: string, fetchFn: Fetch = fetc
       for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         if (attempt > 0) await wait(RETRY_MS);
         state = (await (await call(fetchFn, `${project}/merge_requests/${iid}`, { headers }, 'reading the MR')).json()) as MrState;
+        // Nothing to draw or wait for; an invalid spec throws here like it does in syncOne.
+        if (specInDescription(state.description ?? '') === undefined) {
+          return { done: `MR !${iid} has no codechart map in its description; nothing to do` };
+        }
         const base = state.diff_refs?.base_sha;
         if (state.diff_refs?.head_sha === ours && base) return mrReview(env, iid, base, ours, fetchFn);
         // GitLab catches an MR up asynchronously; the branch head says whether a newer push owns the map.

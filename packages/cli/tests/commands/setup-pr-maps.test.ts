@@ -209,6 +209,47 @@ describe('buildPlan', () => {
       expect(rulesOf(switcher)).toEqual(MR);
     });
 
+    it('a compound MR condition does not decide for every MR pipeline', () => {
+      const draft = `workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TITLE =~ /^Draft:/'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+`;
+      expect(rulesOf(draft)).toEqual(MR);
+      expect(
+        rulesOf(`workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $X'
+      when: never
+    - when: always
+`),
+      ).toEqual(MR);
+      // The MR test second: false for MRs into other branches, so `when: always` keeps their pipelines.
+      expect(
+        rulesOf(`workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - when: always
+`),
+      ).toEqual(MR);
+    });
+
+    it('one pair of parentheses around the MR source test still decides', () => {
+      expect(
+        rulesOf(`workflow:
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "merge_request_event")'
+      when: never
+    - when: always
+`),
+      ).toEqual(BRANCH);
+    });
+
     it('an empty rule list changes nothing', () => {
       expect(rulesOf('workflow:\n  rules: []\n')).toEqual(MR);
     });
