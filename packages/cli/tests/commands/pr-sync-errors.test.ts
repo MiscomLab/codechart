@@ -52,6 +52,8 @@ describe('syncReview when render prints nothing', () => {
       name: 'PR #1',
       base: 'b',
       head: 'h',
+      pageName: 'pr-1',
+      pageUrl: () => undefined,
       current: async () => ({ body: `${BLOCK_START}\n${SPEC_OPEN}\n{"title":"t","kind":"summary","nodes":[],"edges":[]}\n-->\n${BLOCK_END}`, head: 'h' }),
       setBody: async () => {},
       publish: async () => 'u',

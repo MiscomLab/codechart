@@ -19,7 +19,9 @@ describe('CI templates pin their actions by commit', () => {
     const ci = readFileSync(join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
     const template = readFileSync(join(root, 'templates', 'github-workflow.yml'), 'utf8');
     const pins = [...template.matchAll(/uses: (\S+) # (v[\d.]+)/g)].map((m) => `${m[1]} # ${m[2]}`);
-    expect(pins.length).toBe(2);
-    for (const pin of pins) expect(ci).toContain(pin);
+    expect(pins.length).toBe(3);
+    for (const pin of pins.filter((p) => !p.startsWith('actions/upload-artifact@'))) expect(ci).toContain(pin);
+    // Not used in this repo's own CI; checked against the tag's commit.
+    expect(pins.find((p) => p.startsWith('actions/upload-artifact@'))).toBe('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2');
   });
 });

@@ -58,6 +58,19 @@ describe('buildPlan', () => {
     expect(plan.notes.join('\n')).toContain('No secret to add');
   });
 
+  it('GitHub: pins both codechart commands, not just the first', () => {
+    const content = buildPlan(gh, '9.9.9', none)!.content;
+    expect(content.match(/codechart@9\.9\.9/g)).toHaveLength(2);
+    expect(content).not.toContain('codechart@latest');
+    expect(content).toContain('npx --yes codechart@9.9.9 pr-sync --page');
+    expect(content).toContain('npx --yes codechart@9.9.9 pr-sync --page-url "$PAGE_URL"');
+  });
+
+  it('the notes say who can open the interactive page', () => {
+    expect(buildPlan(gh, '9.9.9', none)!.notes.join(' ')).toContain('workflow artifact');
+    expect(buildPlan(gl, '9.9.9', none)!.notes.join(' ')).toContain('job artifact');
+  });
+
   it('GitLab: appends the job to an existing .gitlab-ci.yml and says how to add the token', () => {
     const plan = buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yml' ? 'test:\n  script: [make]' : undefined))!;
     expect(plan.appended).toBe(true);
@@ -167,6 +180,24 @@ describe('buildPlan', () => {
       { if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN' },
       { if: '($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN' },
     ]);
+  });
+
+  it('the shipped GitHub template draws the page, uploads it and links it once uploaded', () => {
+    const template = readFileSync('packages/cli/templates/github-workflow.yml', 'utf8');
+    expect(template).toContain('npx --yes codechart@latest pr-sync --page');
+    expect(template).toContain('uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2');
+    expect(template).toContain('path: codechart-map/pr-${{ github.event.pull_request.number }}.html');
+    expect(template).toContain('archive: false');
+    expect(template).toContain('if-no-files-found: ignore');
+    expect(template).toContain("if: steps.page.outputs.artifact-url != ''");
+    expect(template).toContain('npx --yes codechart@latest pr-sync --page-url "$PAGE_URL"');
+    expect(template).toContain('PAGE_URL: ${{ steps.page.outputs.artifact-url }}');
+  });
+
+  it('the shipped GitLab template writes the page as a job artifact', () => {
+    const job = (parse(readFileSync('packages/cli/templates/gitlab-ci.yml', 'utf8')) as Record<string, { script?: string[]; artifacts?: unknown }>)['codechart-map']!;
+    expect(job.script).toContain('npx --yes codechart@latest pr-sync --page');
+    expect(job.artifacts).toEqual({ paths: ['codechart-map/'], when: 'always' });
   });
 });
 
@@ -413,7 +444,8 @@ describe('codechart setup-pr-maps', () => {
     expect(existsSync(join(sb.repo, '.gitlab-ci.yml'))).toBe(false);
     const written = readFileSync(join(sb.repo, '.gitlab-ci.yaml'), 'utf8');
     expect(written.startsWith('test:\n  script: [make]\n\n# codechart PR maps')).toBe(true);
-    expect(written.trimEnd().endsWith(`npx --yes codechart@${VERSION} pr-sync`)).toBe(true);
+    expect(written).toContain(`npx --yes codechart@${VERSION} pr-sync --page`);
+    expect(written.trimEnd().endsWith('    when: always')).toBe(true);
   });
 
   it('--pr on GitLab: changes the default branch’s .gitlab-ci.yaml, never .gitlab-ci.yml', async () => {

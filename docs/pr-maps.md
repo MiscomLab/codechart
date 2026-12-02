@@ -61,6 +61,45 @@ Copy `templates/github-workflow.yml`, or the job (with both rules) in `templates
 
 Trivial changes get no map, so their PRs get no section.
 
+## The interactive page
+
+With `pr-sync --page` the CI job also draws the full HTML page and the description links it right under the image: *Open the interactive map … with code previews*. It is the page `render` writes, with code previews of the diff behind each box, and it takes no review notes.
+
+- **GitHub:** the page is a workflow artifact (`actions/upload-artifact`, `archive: false`). Anyone with read access to the repo can open it. Its URL exists only after the upload, so a second workflow step puts it in the description.
+- **GitLab:** the page is a job artifact, so readers with access to the project's artifacts can open it. A private project needs sign-in even when its Pages are public, and the project's artifacts access setting can narrow it further. It opens as a page where GitLab Pages is on; without Pages it downloads and opens offline.
+- **It expires.** GitHub keeps workflow artifacts 90 days by default; GitLab keeps job artifacts per the project's expiry setting ("Keep artifacts from most recent successful jobs" keeps the newest). Each run links its own page, so the description always points at the newest one.
+- **Nothing to draw:** the job uploads nothing — GitHub logs "No files to upload", GitLab "no matching files" — and no description changes. A GitLab job cancelled after saving the page but before the upload leaves a link that 404s until the next push.
+
+`setup-pr-maps` never edits an existing workflow or job, so a setup made before this needs `--page` and the artifact steps added by hand. GitHub: replace the existing `pr-sync` step with these three. Replace `VERSION` with the codechart version you pin (one that has `pr-sync --page`), as the setup does.
+
+```yaml
+      - run: npx --yes codechart@VERSION pr-sync --page
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - id: page
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: codechart-map/pr-${{ github.event.pull_request.number }}.html
+          archive: false
+          if-no-files-found: ignore
+      - if: steps.page.outputs.artifact-url != ''
+        run: npx --yes codechart@VERSION pr-sync --page-url "$PAGE_URL"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PAGE_URL: ${{ steps.page.outputs.artifact-url }}
+```
+
+GitLab:
+
+```yaml
+  script:
+    - npx --yes codechart@VERSION pr-sync --page
+  artifacts:
+    paths:
+      - codechart-map/
+    when: always
+```
+
 ## When CI runs and what it does
 
 - **GitHub:** when a PR is opened, reopened, or gets new commits. Editing the description doesn't trigger it, so it never loops. **GitLab:** every merge request pipeline, and every push to a branch with an open merge request (the branch job leaves MRs that get their own merge request pipeline to it), when the token variable is set.

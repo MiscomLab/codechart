@@ -15,8 +15,8 @@ export interface RenderContext {
   width: number;
   color: boolean;
   md: boolean;
-  /** `--pr`: write the map as an SVG to `svg` (`--svg`, else the cache folder) and print the PR or MR description section that shows it from `imageUrl`. */
-  pr?: { svg: string; imageUrl: string };
+  /** `--pr`: write the map as an SVG to `svg` (`--svg`, else the cache folder) and print the PR or MR description section that shows it from `imageUrl`; with `page`, also write the standalone interactive page there. */
+  pr?: { svg: string; imageUrl: string; page?: string };
   root: string;
   cwd: string;
   at?: string;
@@ -27,6 +27,8 @@ export interface RenderContext {
   diffUnchecked?: boolean;
   selection: GitSelection;
   now: Date;
+  /** The environment the render was started with; CI names the repo in a `--page` header. */
+  env: NodeJS.ProcessEnv;
   /** The saved plan a summary is compared to. */
   plan?: StoredPlan;
   write: WriteHtml;

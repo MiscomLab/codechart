@@ -66,6 +66,7 @@ interface RenderFlags extends GitSelection {
   pr?: boolean;
   svg?: string;
   imageUrl?: string;
+  page?: string;
   at?: string;
   strict?: boolean;
   tech?: string;
@@ -106,9 +107,10 @@ function selectedDiff(o: RenderFlags, repoRoot: string | undefined, root: string
 /** Without `--svg`, the image goes to the private cache folder: a fixed path in a shared temp dir could be a planted symlink. */
 function prTarget(o: RenderFlags, cwd: string, cacheFile: string): RenderContext['pr'] {
   if (!o.pr) return undefined;
-  if (o.svg !== undefined) return { svg: resolve(cwd, o.svg), imageUrl: o.imageUrl ?? basename(o.svg) };
+  const page = o.page === undefined ? {} : { page: resolve(cwd, o.page) };
+  if (o.svg !== undefined) return { svg: resolve(cwd, o.svg), imageUrl: o.imageUrl ?? basename(o.svg), ...page };
   privateDir(dirname(cacheFile));
-  return { svg: cacheFile, imageUrl: o.imageUrl ?? basename(cacheFile) };
+  return { svg: cacheFile, imageUrl: o.imageUrl ?? basename(cacheFile), ...page };
 }
 
 /** Full sha of where the selected diff starts; undefined without a diff flag, null when no commit precedes it (root commit) or none is found. */
@@ -197,6 +199,7 @@ async function renderSpec(arg: string, o: RenderFlags, opts: CommandOptions, cwd
     diffUnchecked: spec.kind === 'summary' && !diff && repoRoot !== undefined,
     selection: o,
     now,
+    env,
     plan: planFor(spec, target.diagram, { cacheDir: config.web.outDir, root, now, inRepo: repoRoot !== undefined }, o),
     saveReview: (snapshot) => writeReviewOnly(snapshot, { config, root, slug, now, stderr: opts.stderr, configPath: globalConfigPath(opts.env ?? process.env, opts.home ?? homedir()) }),
     write: htmlWriter({ config, root, slug, theme: o.theme, now, open: o.open }, opts),
@@ -221,6 +224,7 @@ export function renderCommand(opts: CommandOptions): Command {
     .option('--pr', 'print a collapsed section for a PR or MR description and write the map as an SVG (maps only)')
     .option('--svg <file>', 'with --pr: write the SVG here instead of the private cache folder')
     .option('--image-url <url>', 'with --pr: where the description loads the SVG from (default: its file name)')
+    .option('--page <file>', 'with --pr: also write the standalone interactive page the description links to')
     .option('--at <rev>', 'check anchors and node paths against the files at this commit instead of the working tree')
     .option('--git', "check a summary's new, changed and removed claims against staged, unstaged and untracked files")
     .option('--commit <sha>', 'check claims against the files one commit changed')
@@ -230,7 +234,10 @@ export function renderCommand(opts: CommandOptions): Command {
     .option('--pdf <file>', 'release maps: where to write the PDF (default: next to the HTML page)')
     .option('--strict', "exit 1 when a claim doesn't match the code or the build drifted from the plan without a reason")
     .action(async (arg: string, o: RenderFlags, cmd: Command) => {
-      const usage = renderSelectionError(o) ?? (!o.pr && (o.svg !== undefined || o.imageUrl !== undefined) ? '--svg and --image-url need --pr' : undefined);
+      const usage =
+        renderSelectionError(o) ??
+        (!o.pr && (o.svg !== undefined || o.imageUrl !== undefined) ? '--svg and --image-url need --pr' : undefined) ??
+        (!o.pr && o.page !== undefined ? '--page needs --pr' : undefined);
       if (usage) cmd.error(usage, { exitCode: 2 });
       try {
         await renderSpec(arg, o, opts, cwd);

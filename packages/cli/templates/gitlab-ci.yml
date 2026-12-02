@@ -2,6 +2,7 @@
 # Runs in merge request pipelines; in branch pipelines of branches with an open MR it updates only the MRs that
 # get no merge request pipeline for the push, so one job draws each MR per push (rarely two, if GitLab creates
 # the MR pipeline after this job checks).
+# Draws the map and the interactive page, and uploads the page as a job artifact the description links to.
 # Does nothing for MRs without a codechart section.
 # Needs a masked CI/CD variable CODECHART_GITLAB_TOKEN: an access token with api scope and at least
 # Developer role (CI_JOB_TOKEN can't edit MRs or upload files).
@@ -15,4 +16,8 @@ codechart-map:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN
     - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN
   script:
-    - npx --yes codechart@latest pr-sync
+    - npx --yes codechart@latest pr-sync --page
+  artifacts:
+    paths:
+      - codechart-map/
+    when: always
