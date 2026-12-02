@@ -7,6 +7,7 @@ What's new in each codechart release. Update with `codechart update`; the [relea
 ### New
 
 - The side panel of a map, flow or changes page can be hidden with the `Hide panel` header button or the `\` key, which gives the map the room; the choice is remembered per page kind. Opening the page info, a header check result or a note with `c` shows it again. ([Pages](docs/page.md#the-node-panel))
+- PR maps work in GitLab branch pipelines: the job now carries both merge request and branch rules, and a branch-pipeline run leaves MRs that get their own merge request pipeline to it, so one job draws each MR per push (rarely two, when GitLab creates the MR pipeline after the branch job checks); setup also uses `.gitlab-ci.yaml` when that is the repo's only CI file. ([PR maps](docs/pr-maps.md#gitlab))
 
 ### Changed
 

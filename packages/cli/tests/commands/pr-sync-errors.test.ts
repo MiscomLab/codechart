@@ -4,7 +4,7 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncReview } from '../../src/commands/pr-sync.js';
 import { replaceSection, specInDescription } from '../../src/pr/description.js';
-import { githubReview, gitlabReview, reviewFromEnv, type Review } from '../../src/pr/platforms.js';
+import { githubReview, gitlabReview, targetsFromEnv, type Review } from '../../src/pr/platforms.js';
 import { BLOCK_END, BLOCK_START, SPEC_OPEN } from '../../src/render/pr.js';
 import { makeTempDir, removeTempDir } from '../../../../tests/helpers/sandbox.js';
 import { runCli } from '../../../../tests/helpers/cli.js';
@@ -40,7 +40,7 @@ const answering = (status: number, body: string) => (async () => new Response(bo
 describe('pr-sync outside CI', () => {
   it('says where to run it and exits 1', async () => {
     const r = await runCli({ cwd: tmp, home: tmp, env: {} }, ['pr-sync']);
-    expect(r.err).toBe('codechart: run this in GitHub Actions (pull_request event) or a GitLab merge request pipeline\n');
+    expect(r.err).toBe('codechart: run this in GitHub Actions (pull_request event) or a GitLab merge request or branch pipeline\n');
     expect(r.code).toBe(1);
     process.exitCode = undefined;
   });
@@ -74,12 +74,16 @@ describe('reviews from the platform APIs', () => {
   });
 });
 
-describe('reviewFromEnv', () => {
+describe('targetsFromEnv', () => {
   it('picks GitHub or GitLab from the environment and refuses to run outside both', () => {
-    expect(reviewFromEnv({ ...ghEnv(event(pullRequest)), GITHUB_ACTIONS: 'true' }, tmp).name).toBe('PR #5');
-    expect(reviewFromEnv({ ...glEnv, GITLAB_CI: 'true' }, tmp).name).toBe('MR !7');
-    expect(() => reviewFromEnv({}, tmp)).toThrow('run this in GitHub Actions (pull_request event) or a GitLab merge request pipeline');
-    expect(() => reviewFromEnv({ GITHUB_ACTIONS: 'false', GITLAB_CI: 'false' }, tmp)).toThrow('run this in GitHub Actions');
+    const gh = targetsFromEnv({ ...ghEnv(event(pullRequest)), GITHUB_ACTIONS: 'true' }, tmp);
+    expect(gh.branch).toBe(false);
+    expect(gh.targets.map((t) => t.name)).toEqual(['PR #5']);
+    const gl = targetsFromEnv({ ...glEnv, GITLAB_CI: 'true' }, tmp);
+    expect(gl.branch).toBe(false);
+    expect(gl.targets.map((t) => t.name)).toEqual(['MR !7']);
+    expect(() => targetsFromEnv({}, tmp)).toThrow('run this in GitHub Actions (pull_request event) or a GitLab merge request or branch pipeline');
+    expect(() => targetsFromEnv({ GITHUB_ACTIONS: 'false', GITLAB_CI: 'false' }, tmp)).toThrow('run this in GitHub Actions');
   });
 });
 

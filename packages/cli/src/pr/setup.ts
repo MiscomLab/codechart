@@ -76,7 +76,7 @@ export interface Plan {
   file: string;
   /** The whole file after setup. */
   content: string;
-  /** What is added: the whole file, or the job appended to an existing .gitlab-ci.yml. */
+  /** What is added: the whole file, or the job appended to an existing GitLab CI file. */
   added: string;
   appended: boolean;
   /** Lines for the user: what runs, with which token, and what is left to do. */
@@ -98,7 +98,7 @@ const GITHUB_NOTES = [
 function gitlabNotes(r: Remote): string[] {
   const base = `https://${r.server}${r.port ? `:${r.port}` : ''}`;
   return [
-    'Runs in merge request pipelines whose description has a codechart map section; others are left alone.',
+    'Runs in merge request pipelines, and in branch pipelines of branches with an open merge request whose merge requests get no merge request pipeline (when your CI turns them off), for those whose description has a codechart map section; others are left alone. With merge request pipelines off, opening a merge request starts no pipeline: the map is drawn on its next push.',
     'Needs one masked CI/CD variable, CODECHART_GITLAB_TOKEN (GitLab’s job token can’t edit merge requests or upload files):',
     `  1. Create an access token with api scope, from a user with at least the Developer role: ${base}/-/user_settings/personal_access_tokens?name=codechart&scopes=api`,
     `  2. Add it under Settings > CI/CD > Variables, masked: ${base}/${r.path}/-/settings/ci_cd`,
@@ -118,18 +118,23 @@ export function buildPlan(remote: Remote, version: string, read: (file: string) 
     if (existing !== undefined) return existing.includes('pr-sync') ? undefined : conflict(file);
     return { remote, file, content: added, added, appended: false, notes: GITHUB_NOTES };
   }
-  const file = '.gitlab-ci.yml';
-  const existing = read(file);
-  if (existing?.includes('pr-sync')) return undefined;
+  const yml = read('.gitlab-ci.yml');
+  const yaml = read('.gitlab-ci.yaml');
+  if (yml?.includes('pr-sync') || yaml?.includes('pr-sync')) return undefined;
+  if (yml !== undefined && yaml !== undefined) {
+    throw new Error(`.gitlab-ci.yml and .gitlab-ci.yaml both exist; set PR maps up by hand: ${BY_HAND}`);
+  }
+  const file = yaml !== undefined ? '.gitlab-ci.yaml' : '.gitlab-ci.yml';
+  const existing = yaml ?? yml;
   if (existing !== undefined && /^codechart-map:/m.test(existing)) conflict(file);
-  const stage = existing === undefined ? undefined : appendedStage(existing);
+  const stage = existing === undefined ? undefined : appendedStage(existing, file);
   const job = stage === undefined ? added : added.replace(/^codechart-map:\n/m, `codechart-map:\n  stage: ${escapeJsonControls(JSON.stringify(stage))}\n`);
   const content = existing === undefined ? job : `${existing.replace(/\n*$/, '\n')}\n${job}`;
   return { remote, file, content, added: job, appended: existing !== undefined, notes: gitlabNotes(remote) };
 }
 
 /** A stage from the file's own `stages:` when it lists no `test`, the stage a job without one runs in. */
-function appendedStage(existing: string): string | undefined {
+function appendedStage(existing: string, file: string): string | undefined {
   let stages: unknown;
   try {
     stages = (parse(existing, { logLevel: 'error' }) as { stages?: unknown } | null)?.stages;
@@ -139,7 +144,7 @@ function appendedStage(existing: string): string | undefined {
   if (!Array.isArray(stages) || stages.includes('test')) return undefined;
   // .pre and .post jobs alone make no pipeline
   const stage = stages.find((s): s is string => typeof s === 'string' && s !== '.pre' && s !== '.post');
-  if (stage === undefined) throw new Error(`.gitlab-ci.yml lists no stage codechart's job can run in; set PR maps up by hand: ${BY_HAND}`);
+  if (stage === undefined) throw new Error(`${file} lists no stage codechart's job can run in; set PR maps up by hand: ${BY_HAND}`);
   return stage;
 }
 

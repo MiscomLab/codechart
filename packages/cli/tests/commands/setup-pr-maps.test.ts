@@ -12,6 +12,11 @@ const VERSION = (JSON.parse(readFileSync('packages/cli/package.json', 'utf8')) a
 const gh: Remote = { host: 'github', server: 'github.com', path: 'o/r' };
 const gl: Remote = { host: 'gitlab', server: 'gitlab.example.com', path: 'g/sub/r' };
 
+// A failed assertion must not leave exit code 1 for the tests after it.
+afterEach(() => {
+  process.exitCode = undefined;
+});
+
 describe('parseRemote', () => {
   it('reads GitHub and GitLab from ssh, scp-style and https URLs', () => {
     expect(parseRemote('git@github.com:o/r.git')).toEqual(gh);
@@ -92,7 +97,76 @@ describe('buildPlan', () => {
 
   it('never overwrites a file that is not codechart’s', () => {
     expect(() => buildPlan(gh, '1.0.0', () => 'name: other')).toThrow('.github/workflows/codechart.yml already exists');
-    expect(() => buildPlan(gl, '1.0.0', () => 'codechart-map:\n  script: [echo]')).toThrow('.gitlab-ci.yml already exists');
+    expect(() => buildPlan(gl, '1.0.0', (f) => (f === '.gitlab-ci.yml' ? 'codechart-map:\n  script: [echo]' : undefined))).toThrow(
+      '.gitlab-ci.yml already exists',
+    );
+  });
+
+  it('GitLab: appends to a lone .gitlab-ci.yaml', () => {
+    const ci = 'test:\n  script: [make]\n';
+    const plan = buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yaml' ? ci : undefined))!;
+    expect(plan.file).toBe('.gitlab-ci.yaml');
+    expect(plan.appended).toBe(true);
+    expect(plan.content).toBe(`${ci}\n${plan.added}`);
+  });
+
+  it('GitLab: both CI files exist, so it cannot tell which one GitLab reads', () => {
+    const both = (f: string) => (f === '.gitlab-ci.yml' || f === '.gitlab-ci.yaml' ? 'test:\n  script: [make]\n' : undefined);
+    expect(() => buildPlan(gl, '9.9.9', both)).toThrow(
+      '.gitlab-ci.yml and .gitlab-ci.yaml both exist; set PR maps up by hand: https://github.com/MiscomLab/codechart/blob/main/docs/pr-maps.md#by-hand',
+    );
+  });
+
+  it('GitLab: no CI file gets a new .gitlab-ci.yml', () => {
+    const plan = buildPlan(gl, '9.9.9', none)!;
+    expect(plan.file).toBe('.gitlab-ci.yml');
+    expect(plan.appended).toBe(false);
+    expect(plan.content).toBe(plan.added);
+  });
+
+  it('GitLab: already set up in either file wins over the both-files error', () => {
+    expect(buildPlan(gl, '1.0.0', (f) => (f === '.gitlab-ci.yaml' ? 'codechart-map:\n  script: [npx codechart@1 pr-sync]\n' : undefined))).toBeUndefined();
+    expect(
+      buildPlan(gl, '1.0.0', (f) => (f === '.gitlab-ci.yml' ? 'run: npx codechart@1 pr-sync\n' : 'codechart-map:\n  script: [echo]\n')),
+    ).toBeUndefined();
+  });
+
+  it('GitLab: a .gitlab-ci.yaml that is not codechart’s is not touched', () => {
+    expect(() => buildPlan(gl, '1.0.0', (f) => (f === '.gitlab-ci.yaml' ? 'codechart-map:\n  script: [echo]\n' : undefined))).toThrow(
+      ".gitlab-ci.yaml already exists and is not codechart's; move it or set PR maps up by hand: https://github.com/MiscomLab/codechart/blob/main/docs/pr-maps.md#by-hand",
+    );
+  });
+
+  it('GitLab: a .gitlab-ci.yaml with no usable stage names that file', () => {
+    expect(() => buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yaml' ? 'stages: [.pre, .post]\n' : undefined))).toThrow(
+      /^\.gitlab-ci\.yaml lists no stage/,
+    );
+  });
+
+  it('GitLab: one note covers both pipeline kinds', () => {
+    expect(buildPlan(gl, '9.9.9', none)!.notes[0]).toBe(
+      'Runs in merge request pipelines, and in branch pipelines of branches with an open merge request whose merge requests get no merge request pipeline (when your CI turns them off), for those whose description has a codechart map section; others are left alone. With merge request pipelines off, opening a merge request starts no pipeline: the map is drawn on its next push.',
+    );
+  });
+
+  it('GitLab: the workflow rules no longer change the job', () => {
+    const job = buildPlan(gl, '9.9.9', none)!.added;
+    const workflows = [
+      "workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n      when: never\n    - when: always\n",
+      'workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      when: always\n    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS\n      when: never\n    - if: $CI_COMMIT_BRANCH\n      when: always\n',
+      "workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\" && $CI_MERGE_REQUEST_TITLE !~ /^Draft:/'\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n      when: never\n    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'\n      when: never\n    - if: '$CI_COMMIT_BRANCH'\n",
+    ];
+    for (const wf of workflows) {
+      expect(buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yml' ? wf + 'test:\n  script: [make]\n' : undefined))!.added).toBe(job);
+    }
+  });
+
+  it('the shipped GitLab template parses and carries both rules', () => {
+    const template = (parse(readFileSync('packages/cli/templates/gitlab-ci.yml', 'utf8')) as Record<string, { rules: unknown }>)['codechart-map']!;
+    expect(template.rules).toEqual([
+      { if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN' },
+      { if: '($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN' },
+    ]);
   });
 });
 
@@ -330,6 +404,62 @@ describe('codechart setup-pr-maps', () => {
     await run(['--pr', '--yes'], { tool: (cmd: string, args: string[]) => (calls.push([cmd, ...args]), 'https://gitlab.corp.example:8443/g/p/-/merge_requests/3') });
     expect(calls.at(-1)!.slice(-2)).toEqual(['--repo', 'https://gitlab.corp.example:8443/g/p']);
   });
+
+  it('GitLab: a lone .gitlab-ci.yaml is the file it writes', async () => {
+    git(sb.repo, 'remote', 'set-url', 'origin', 'git@gitlab.com:o/r.git');
+    writeFileSync(join(sb.repo, '.gitlab-ci.yaml'), 'test:\n  script: [make]\n');
+    const r = await run(['--yes', '--host', 'gitlab']);
+    expect(r.out).toContain('codechart: wrote .gitlab-ci.yaml.');
+    expect(existsSync(join(sb.repo, '.gitlab-ci.yml'))).toBe(false);
+    const written = readFileSync(join(sb.repo, '.gitlab-ci.yaml'), 'utf8');
+    expect(written.startsWith('test:\n  script: [make]\n\n# codechart PR maps')).toBe(true);
+    expect(written.trimEnd().endsWith(`npx --yes codechart@${VERSION} pr-sync`)).toBe(true);
+  });
+
+  it('--pr on GitLab: changes the default branch’s .gitlab-ci.yaml, never .gitlab-ci.yml', async () => {
+    const remote = join(sb.tmp, 'remote.git');
+    git(sb.tmp, 'init', '-q', '--bare', '-b', 'main', remote);
+    writeFileSync(join(sb.repo, '.gitlab-ci.yaml'), 'test:\n  script: [make]\n');
+    git(sb.repo, 'add', '.gitlab-ci.yaml');
+    git(sb.repo, 'commit', '-q', '-m', 'ci');
+    git(sb.repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
+    git(sb.repo, 'remote', 'set-url', 'origin', 'git@gitlab.example.com:g/r.git');
+    git(sb.repo, 'config', `url.${remote}.insteadOf`, 'git@gitlab.example.com:g/r.git');
+    const r = await run(['--pr', '--yes', '--host', 'gitlab'], { tool: () => 'https://gitlab.example.com/g/r/-/merge_requests/3' });
+    expect(r.out).toContain("codechart: the default branch's CI file differs from the preview; the request adds this job to .gitlab-ci.yaml:");
+    expect(r.out).not.toContain('the request adds this job to .gitlab-ci.yml:');
+    const ci = git(remote, 'show', `${SETUP_BRANCH}:.gitlab-ci.yaml`);
+    expect(ci.startsWith('test:\n  script: [make]\n\n# codechart PR maps')).toBe(true);
+    expect(() => git(remote, 'show', `${SETUP_BRANCH}:.gitlab-ci.yml`)).toThrow();
+  });
+
+  it('--pr names the CI file and stage it actually appends', async () => {
+    const remote = join(sb.tmp, 'remote.git');
+    git(sb.tmp, 'init', '-q', '--bare', '-b', 'main', remote);
+    writeFileSync(join(sb.repo, '.gitlab-ci.yml'), 'stages: [build]\nb:\n  stage: build\n  script: [make]\n');
+    git(sb.repo, 'add', '.gitlab-ci.yml');
+    git(sb.repo, 'commit', '-q', '-m', 'ci');
+    git(sb.repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
+    git(sb.repo, 'remote', 'set-url', 'origin', 'git@gitlab.example.com:g/r.git');
+    git(sb.repo, 'config', `url.${remote}.insteadOf`, 'git@gitlab.example.com:g/r.git');
+    const r = await run(['--pr', '--yes', '--host', 'gitlab'], { tool: () => 'https://gitlab.example.com/g/r/-/merge_requests/3' });
+    expect(r.out).toContain("codechart: the default branch's CI file differs from the preview; the request adds this job to .gitlab-ci.yml:");
+    const corrected = r.out.slice(r.out.indexOf('differs from the preview'));
+    expect(corrected).toContain('      stage: "build"');
+    expect(corrected).toContain('- if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN');
+    expect(r.out.indexOf('differs from the preview')).toBeLessThan(r.out.indexOf('codechart: opened'));
+  });
+
+  it('--pr adds no correction when the default branch has no CI file', async () => {
+    const remote = join(sb.tmp, 'remote.git');
+    git(sb.tmp, 'init', '-q', '--bare', '-b', 'main', remote);
+    git(sb.repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
+    git(sb.repo, 'remote', 'set-url', 'origin', 'git@gitlab.example.com:g/r.git');
+    git(sb.repo, 'config', `url.${remote}.insteadOf`, 'git@gitlab.example.com:g/r.git');
+    const r = await run(['--pr', '--yes', '--host', 'gitlab'], { tool: () => 'https://gitlab.example.com/g/r/-/merge_requests/3' });
+    expect(r.out).not.toContain('differs from the preview');
+  });
+
 });
 
 describe('the tool that runs gh/glab', () => {

@@ -5,12 +5,15 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import type { CommandOptions } from '../program.js';
 import { replaceSection, specInDescription } from '../pr/description.js';
-import { reviewFromEnv, type Review } from '../pr/platforms.js';
+import { targetsFromEnv, type Review, type Target } from '../pr/platforms.js';
 import { imageHref, SPEC_OPEN } from '../render/pr.js';
 import { renderCommand } from './render.js';
 
 export interface SyncDeps {
   review?: Review;
+  fetch?: typeof fetch;
+  /** How long to wait for GitLab to catch an MR up; tests inject a no-op. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 // render prints this to stderr when the repo's config turns map output off.
@@ -42,8 +45,8 @@ async function staleReason(review: Review, spec: unknown): Promise<string | unde
   return undefined;
 }
 
-export async function syncReview(opts: CommandOptions, cwd: string, deps: SyncDeps = {}): Promise<void> {
-  const review = deps.review ?? reviewFromEnv(opts.env ?? process.env, cwd);
+/** Re-renders and saves the map for one PR or MR. */
+async function syncOne(review: Review, opts: CommandOptions, cwd: string): Promise<void> {
   const say = (s: string) => opts.stdout(`codechart: ${s}\n`);
   const spec = specInDescription((await review.current()).body);
   if (spec === undefined) return say(`${review.name} has no codechart map in its description; nothing to do`);
@@ -63,13 +66,43 @@ export async function syncReview(opts: CommandOptions, cwd: string, deps: SyncDe
   say(`updated the map in ${review.name}`);
 }
 
+/** In a branch pipeline, every open MR is updated; one failure doesn't stop the others, and the run ends failed. */
+async function syncBranch(targets: Target[], opts: CommandOptions, cwd: string): Promise<void> {
+  const say = (s: string) => opts.stdout(`codechart: ${s}\n`);
+  if (targets.length === 0) return say('no open merge request for this branch; nothing to do');
+  let failed = 0;
+  for (const target of targets) {
+    try {
+      const resolved = await target.resolve();
+      if ('done' in resolved) say(resolved.done);
+      else if ('skip' in resolved) say(`skipped: ${resolved.skip}`);
+      else await syncOne(resolved, opts, cwd);
+    } catch (e) {
+      failed += 1;
+      opts.stderr(`codechart: ${target.name}: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+  if (failed > 0) throw new Error(`${failed} of ${targets.length} merge requests failed`);
+}
+
+export async function syncReview(opts: CommandOptions, cwd: string, deps: SyncDeps = {}): Promise<void> {
+  if (deps.review) return syncOne(deps.review, opts, cwd);
+  const { targets, branch } = targetsFromEnv(opts.env ?? process.env, cwd, deps.fetch, deps.wait);
+  if (branch) return syncBranch(targets, opts, cwd);
+  const resolved = await targets[0]!.resolve();
+  if ('skip' in resolved) return opts.stdout(`codechart: skipped: ${resolved.skip}\n`);
+  // Fixed targets never finish early, but the shared type allows it.
+  if ('done' in resolved) return opts.stdout(`codechart: ${resolved.done}\n`);
+  return syncOne(resolved, opts, cwd);
+}
+
 export function prSyncCommand(opts: CommandOptions): Command {
   const cwd = opts.cwd ?? process.cwd();
   return new Command('pr-sync')
     .description("CI: re-render the map in this PR or MR's description against its latest commits")
     .action(async () => {
       try {
-        await syncReview(opts, cwd);
+        await syncReview(opts, cwd, { fetch: opts.fetch, wait: opts.wait });
       } catch (e) {
         opts.stderr(`codechart: ${e instanceof Error ? e.message : String(e)}\n`);
         process.exitCode = 1;

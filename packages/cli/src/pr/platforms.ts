@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { specInDescription } from './description.js';
 import { gitRun as run } from './git.js';
 
 /** One PR or MR, as CI sees it: its diff range, its description, and where the map image goes. */
@@ -16,6 +17,9 @@ export interface Review {
 
 type Env = NodeJS.ProcessEnv;
 type Fetch = typeof fetch;
+type Wait = (ms: number) => Promise<void>;
+
+const sleep: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function need(env: Env, name: string): string {
   const v = env[name];
@@ -58,17 +62,15 @@ export function githubReview(env: Env, cwd: string, fetchFn: Fetch = fetch): Rev
   };
 }
 
-/** GitLab CI in a merge request pipeline. CI_JOB_TOKEN can't edit an MR, so it needs CODECHART_GITLAB_TOKEN (api scope). */
-export function gitlabReview(env: Env, fetchFn: Fetch = fetch): Review {
-  const iid = need(env, 'CI_MERGE_REQUEST_IID');
+/** One GitLab MR with a known diff range. CI_JOB_TOKEN can't edit an MR, so it needs CODECHART_GITLAB_TOKEN (api scope). */
+function mrReview(env: Env, iid: string, base: string, head: string, fetchFn: Fetch): Review {
   const project = `${need(env, 'CI_API_V4_URL')}/projects/${need(env, 'CI_PROJECT_ID')}`;
   const headers = { 'private-token': need(env, 'CODECHART_GITLAB_TOKEN') };
   const mr = `${project}/merge_requests/${iid}`;
   return {
     name: `MR !${iid}`,
-    base: need(env, 'CI_MERGE_REQUEST_DIFF_BASE_SHA'),
-    // Merged-results and merge-train pipelines run on a temporary merge commit; this is the MR's own head there.
-    head: env.CI_MERGE_REQUEST_SOURCE_BRANCH_SHA || need(env, 'CI_COMMIT_SHA'),
+    base,
+    head,
     current: async () => {
       const now = (await (await call(fetchFn, mr, { headers }, 'reading the MR')).json()) as { description: string | null; sha: string };
       return { body: now.description ?? '', head: now.sha };
@@ -86,8 +88,114 @@ export function gitlabReview(env: Env, fetchFn: Fetch = fetch): Review {
   };
 }
 
-export function reviewFromEnv(env: Env, cwd: string, fetchFn: Fetch = fetch): Review {
-  if (env.GITHUB_ACTIONS === 'true') return githubReview(env, cwd, fetchFn);
-  if (env.GITLAB_CI === 'true') return gitlabReview(env, fetchFn);
-  throw new Error('run this in GitHub Actions (pull_request event) or a GitLab merge request pipeline');
+/** GitLab CI in a merge request pipeline. */
+export function gitlabReview(env: Env, fetchFn: Fetch = fetch): Review {
+  const iid = need(env, 'CI_MERGE_REQUEST_IID');
+  const base = need(env, 'CI_MERGE_REQUEST_DIFF_BASE_SHA');
+  // Merged-results and merge-train pipelines run on a temporary merge commit; this is the MR's own head there.
+  return mrReview(env, iid, base, env.CI_MERGE_REQUEST_SOURCE_BRANCH_SHA || need(env, 'CI_COMMIT_SHA'), fetchFn);
+}
+
+/** One MR a branch pipeline should update; resolving it reads the MR to find its diff base. */
+export interface Target {
+  name: string;
+  resolve(): Promise<Review | { skip: string } | { done: string }>;
+}
+
+interface MrState {
+  description: string | null;
+  sha: string;
+  diff_refs?: { base_sha?: string; head_sha?: string } | null;
+}
+
+const ATTEMPTS = 6;
+const RETRY_MS = 5000;
+// Merge-result and merge-train pipelines start within seconds of the branch pipeline that causes them.
+const MR_PIPELINE_MARGIN_MS = 120_000;
+
+/** True when one of the MR's pipelines ran for this MR and this push. */
+function hasMrPipelineForThisPush(items: unknown[], iid: string, ours: string, createdAt: string): boolean {
+  const prefix = `refs/merge-requests/${iid}/`;
+  const head = `${prefix}head`;
+  const since = Date.parse(createdAt) - MR_PIPELINE_MARGIN_MS;
+  return items.some((item) => {
+    if (typeof item !== 'object' || item === null) return false;
+    const { ref, sha, created_at: at } = item as { ref?: unknown; sha?: unknown; created_at?: unknown };
+    if (typeof ref !== 'string' || typeof sha !== 'string' || typeof at !== 'string' || !ref.startsWith(prefix)) return false;
+    if (ref === head) return sha === ours;
+    return (ref.endsWith('/merge') || ref.endsWith('/train')) && Date.parse(at) >= since;
+  });
+}
+
+/**
+ * The MRs a GitLab branch pipeline updates: the ones `CI_OPEN_MERGE_REQUESTS` lists for this project.
+ * GitLab catches a branch's MRs up asynchronously, so resolving one waits for its diff to reach this push.
+ */
+export function gitlabBranchTargets(env: Env, cwd: string, fetchFn: Fetch = fetch, wait: Wait = sleep): Target[] {
+  const listed = env.CI_OPEN_MERGE_REQUESTS?.trim();
+  if (!listed) return [];
+  const projectPath = need(env, 'CI_PROJECT_PATH');
+  const iids: string[] = [];
+  for (const entry of listed.split(',')) {
+    const at = entry.lastIndexOf('!');
+    if (at < 0) continue;
+    const path = entry.slice(0, at).trim();
+    const iid = entry.slice(at + 1).trim();
+    if (path === projectPath && /^\d+$/.test(iid) && !iids.includes(iid)) iids.push(iid);
+  }
+  if (!iids.length) return [];
+  const project = `${need(env, 'CI_API_V4_URL')}/projects/${need(env, 'CI_PROJECT_ID')}`;
+  const headers = { 'private-token': need(env, 'CODECHART_GITLAB_TOKEN') };
+  const ours = need(env, 'CI_COMMIT_SHA');
+  const createdAt = need(env, 'CI_PIPELINE_CREATED_AT');
+  const branch = `${project}/repository/branches/${encodeURIComponent(need(env, 'CI_COMMIT_REF_NAME'))}`;
+  return iids.map((iid) => {
+    const pipelines = `${project}/merge_requests/${iid}/pipelines?per_page=100`;
+    return {
+      name: `MR !${iid}`,
+      resolve: async () => {
+        let state: MrState | undefined;
+        for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+          if (attempt > 0) await wait(RETRY_MS);
+          // The MR's own pipeline, when it runs, draws this push's map; a branch pipeline leaves it alone.
+          const body = (await (await call(fetchFn, pipelines, { headers }, 'reading the MR pipelines')).json()) as unknown;
+          if (!Array.isArray(body)) throw new Error('reading the MR pipelines failed: unexpected answer');
+          if (hasMrPipelineForThisPush(body, iid, ours, createdAt)) {
+            return { done: `MR !${iid} gets a merge request pipeline for this push, which draws its map; nothing to do` };
+          }
+          state = (await (await call(fetchFn, `${project}/merge_requests/${iid}`, { headers }, 'reading the MR')).json()) as MrState;
+          // Nothing to draw or wait for; an invalid spec throws here like it does in syncOne.
+          if (specInDescription(state.description ?? '') === undefined) {
+            return { done: `MR !${iid} has no codechart map in its description; nothing to do` };
+          }
+          const base = state.diff_refs?.base_sha;
+          if (state.diff_refs?.head_sha === ours && base) return mrReview(env, iid, base, ours, fetchFn);
+          // GitLab catches an MR up asynchronously; the branch head says whether a newer push owns the map.
+          const head = (await (await call(fetchFn, branch, { headers }, 'reading the branch')).json()) as { commit?: { id?: string } };
+          const id = head.commit?.id ?? '';
+          if (id !== ours) return { skip: `MR !${iid} moved on to ${id.slice(0, 7)}; the run for it draws the map` };
+        }
+        if (!state?.diff_refs?.base_sha) throw new Error(`MR !${iid} has no diff yet after 30s; run the pipeline again`);
+        throw new Error(
+          `MR !${iid} still shows ${state.sha.slice(0, 7)} and not this pipeline's commit ${ours.slice(0, 7)} after 30s; run the pipeline again`,
+        );
+      },
+    };
+  });
+}
+
+export interface Targets {
+  targets: Target[];
+  /** True when the run updates the open MRs of a branch pipeline rather than the one PR/MR it was started for. */
+  branch: boolean;
+}
+
+const fixed = (review: Review): Target => ({ name: review.name, resolve: async () => review });
+
+export function targetsFromEnv(env: Env, cwd: string, fetchFn: Fetch = fetch, wait: Wait = sleep): Targets {
+  if (env.GITHUB_ACTIONS === 'true') return { targets: [fixed(githubReview(env, cwd, fetchFn))], branch: false };
+  // GitLab sets CI_OPEN_MERGE_REQUESTS in merge request pipelines too; the pipeline's own MR wins there.
+  if (env.GITLAB_CI === 'true' && env.CI_MERGE_REQUEST_IID) return { targets: [fixed(gitlabReview(env, fetchFn))], branch: false };
+  if (env.GITLAB_CI === 'true') return { targets: gitlabBranchTargets(env, cwd, fetchFn, wait), branch: true };
+  throw new Error('run this in GitHub Actions (pull_request event) or a GitLab merge request or branch pipeline');
 }

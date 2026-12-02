@@ -2,7 +2,7 @@
 
 Only when the user asks for it ("set up codechart PR maps", "keep the map in my PRs current"). Never set this up on your own: it adds a CI file to their repo.
 
-1. From the repo root, run `codechart setup-pr-maps` (no `--yes`). It changes nothing: it prints the file it would add (or the job it would append to `.gitlab-ci.yml`), the token it uses and what runs on each push.
+1. From the repo root, run `codechart setup-pr-maps` (no `--yes`). It changes nothing: it prints the file it would add (or the job it would append to the GitLab CI file), the token it uses and what runs on each push.
 2. Show the user that plan in full and ask whether to go ahead, and how:
    - write the file into their work tree, uncommitted (`codechart setup-pr-maps --yes`), for them to review and commit;
    - or open a pull/merge request with it (`codechart setup-pr-maps --yes --pr`, needs `gh` or `glab` signed in), which they merge to turn it on or close to say no.
