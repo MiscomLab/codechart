@@ -35,7 +35,7 @@ Appends a `codechart-map` job to `.gitlab-ci.yml` (or creates it). The job runs 
 
 Setup uses `.gitlab-ci.yaml` when it is the repo's only CI file. That works only because the project's **CI/CD configuration file** setting points at it; GitLab reads `.gitlab-ci.yml` otherwise. If both files exist, codechart can't tell which one GitLab reads, so it stops and says to set PR maps up by hand.
 
-The job runs in merge request pipelines by default. Setup reads the repo's `workflow: rules` in GitLab's first-match order. A rule that applies to every merge request pipeline is one with no `if`, or an `if` that is exactly the MR source test or an MR variable, or an `||` whose top-level parts include one of those; parentheses, quoted strings and regex literals are honoured, and an unparseable condition falls back to the whole-condition check. If the first such rule says `when: never` (or no rule can match an MR pipeline), it writes a branch-pipeline rule instead: it runs on pushes to branches with an open merge request, and on **Run pipeline**. GitLab's `CI_OPEN_MERGE_REQUESTS` lists at most four open MRs, and every one whose description has a codechart map section is updated. Opening or editing an MR starts no pipeline, so a new map appears on the branch's next push. Rules in an included file are not seen, and setup can misread an unusual workflow: if the job never runs, swap the rule by hand (see [By hand](#by-hand)). An existing `codechart-map` job is never changed, so a repo set up before this keeps the merge request rule until you edit it.
+The job carries two rules: merge request pipelines, and branch pipelines of branches with an open merge request. In a branch pipeline it checks each open MR's pipelines and leaves an MR that gets a merge request pipeline for this push to that pipeline, which draws its map; it updates the rest. Each MR is drawn by one job per push — rarely two, when GitLab creates the merge request pipeline after the branch job has checked. A workflow that runs neither kind of pipeline for an MR (for example drafts excluded from merge request pipelines while branch pipelines with open MRs are blocked) gets no map until one runs. In a repo whose jobs all run only in merge request pipelines, each push to a branch with an open MR now also starts a branch pipeline holding only `codechart-map`, which exits at once. GitLab's `CI_OPEN_MERGE_REQUESTS` lists at most four open MRs. With merge request pipelines off, opening a merge request starts no pipeline: the map is drawn on the branch's next push. An existing `codechart-map` job is never changed, so a repo set up before this keeps its old rule until you edit it.
 
 ### Self-managed GitLab
 
@@ -51,14 +51,7 @@ Tested on gitlab.com; the points above come from how the job works, not from a r
 
 ### By hand
 
-Copy `templates/github-workflow.yml`, or the job in `templates/gitlab-ci.yml`, from the installed package (`$(npm root -g)/codechart/templates/`) and replace `codechart@latest` with a version to pin it.
-
-If your CI turns merge request pipelines off, replace the job's `rules:` entry with the branch rule:
-
-```yaml
-rules:
-  - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN
-```
+Copy `templates/github-workflow.yml`, or the job (with both rules) in `templates/gitlab-ci.yml`, from the installed package (`$(npm root -g)/codechart/templates/`) and replace `codechart@latest` with a version to pin it.
 
 ## How the map gets into a PR
 
@@ -70,7 +63,7 @@ Trivial changes get no map, so their PRs get no section.
 
 ## When CI runs and what it does
 
-- **GitHub:** when a PR is opened, reopened, or gets new commits. Editing the description doesn't trigger it, so it never loops. **GitLab:** every merge request pipeline, when the token variable is set; when the repo's workflow turns those off, setup writes a branch rule that runs on every push to a branch with an open merge request, so a new MR's first map waits for its next push.
+- **GitHub:** when a PR is opened, reopened, or gets new commits. Editing the description doesn't trigger it, so it never loops. **GitLab:** every merge request pipeline, and every push to a branch with an open merge request (the branch job leaves MRs that get their own merge request pipeline to it), when the token variable is set.
 - **No section in the description:** it exits in a second and changes nothing. Adding the CI file doesn't put maps on every PR, only on the ones that have a section.
 - **With a section:** it checks the stored map against the PR's diff at its latest commit, publishes the new image and replaces only the section; text you wrote around it stays.
 - **It never rewrites the map itself.** If the code moves on, new ✗ flags appear until the agent renders the map again.

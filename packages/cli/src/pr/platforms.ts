@@ -110,6 +110,22 @@ interface MrState {
 
 const ATTEMPTS = 6;
 const RETRY_MS = 5000;
+// Merge-result and merge-train pipelines start within seconds of the branch pipeline that causes them.
+const MR_PIPELINE_MARGIN_MS = 120_000;
+
+/** True when one of the MR's pipelines ran for this MR and this push. */
+function hasMrPipelineForThisPush(items: unknown[], iid: string, ours: string, createdAt: string): boolean {
+  const prefix = `refs/merge-requests/${iid}/`;
+  const head = `${prefix}head`;
+  const since = Date.parse(createdAt) - MR_PIPELINE_MARGIN_MS;
+  return items.some((item) => {
+    if (typeof item !== 'object' || item === null) return false;
+    const { ref, sha, created_at: at } = item as { ref?: unknown; sha?: unknown; created_at?: unknown };
+    if (typeof ref !== 'string' || typeof sha !== 'string' || typeof at !== 'string' || !ref.startsWith(prefix)) return false;
+    if (ref === head) return sha === ours;
+    return (ref.endsWith('/merge') || ref.endsWith('/train')) && Date.parse(at) >= since;
+  });
+}
 
 /**
  * The MRs a GitLab branch pipeline updates: the ones `CI_OPEN_MERGE_REQUESTS` lists for this project.
@@ -131,31 +147,41 @@ export function gitlabBranchTargets(env: Env, cwd: string, fetchFn: Fetch = fetc
   const project = `${need(env, 'CI_API_V4_URL')}/projects/${need(env, 'CI_PROJECT_ID')}`;
   const headers = { 'private-token': need(env, 'CODECHART_GITLAB_TOKEN') };
   const ours = need(env, 'CI_COMMIT_SHA');
+  const createdAt = need(env, 'CI_PIPELINE_CREATED_AT');
   const branch = `${project}/repository/branches/${encodeURIComponent(need(env, 'CI_COMMIT_REF_NAME'))}`;
-  return iids.map((iid) => ({
-    name: `MR !${iid}`,
-    resolve: async () => {
-      let state: MrState | undefined;
-      for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-        if (attempt > 0) await wait(RETRY_MS);
-        state = (await (await call(fetchFn, `${project}/merge_requests/${iid}`, { headers }, 'reading the MR')).json()) as MrState;
-        // Nothing to draw or wait for; an invalid spec throws here like it does in syncOne.
-        if (specInDescription(state.description ?? '') === undefined) {
-          return { done: `MR !${iid} has no codechart map in its description; nothing to do` };
+  return iids.map((iid) => {
+    const pipelines = `${project}/merge_requests/${iid}/pipelines?per_page=100`;
+    return {
+      name: `MR !${iid}`,
+      resolve: async () => {
+        let state: MrState | undefined;
+        for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+          if (attempt > 0) await wait(RETRY_MS);
+          // The MR's own pipeline, when it runs, draws this push's map; a branch pipeline leaves it alone.
+          const body = (await (await call(fetchFn, pipelines, { headers }, 'reading the MR pipelines')).json()) as unknown;
+          if (!Array.isArray(body)) throw new Error('reading the MR pipelines failed: unexpected answer');
+          if (hasMrPipelineForThisPush(body, iid, ours, createdAt)) {
+            return { done: `MR !${iid} gets a merge request pipeline for this push, which draws its map; nothing to do` };
+          }
+          state = (await (await call(fetchFn, `${project}/merge_requests/${iid}`, { headers }, 'reading the MR')).json()) as MrState;
+          // Nothing to draw or wait for; an invalid spec throws here like it does in syncOne.
+          if (specInDescription(state.description ?? '') === undefined) {
+            return { done: `MR !${iid} has no codechart map in its description; nothing to do` };
+          }
+          const base = state.diff_refs?.base_sha;
+          if (state.diff_refs?.head_sha === ours && base) return mrReview(env, iid, base, ours, fetchFn);
+          // GitLab catches an MR up asynchronously; the branch head says whether a newer push owns the map.
+          const head = (await (await call(fetchFn, branch, { headers }, 'reading the branch')).json()) as { commit?: { id?: string } };
+          const id = head.commit?.id ?? '';
+          if (id !== ours) return { skip: `MR !${iid} moved on to ${id.slice(0, 7)}; the run for it draws the map` };
         }
-        const base = state.diff_refs?.base_sha;
-        if (state.diff_refs?.head_sha === ours && base) return mrReview(env, iid, base, ours, fetchFn);
-        // GitLab catches an MR up asynchronously; the branch head says whether a newer push owns the map.
-        const head = (await (await call(fetchFn, branch, { headers }, 'reading the branch')).json()) as { commit?: { id?: string } };
-        const id = head.commit?.id ?? '';
-        if (id !== ours) return { skip: `MR !${iid} moved on to ${id.slice(0, 7)}; the run for it draws the map` };
-      }
-      if (!state?.diff_refs?.base_sha) throw new Error(`MR !${iid} has no diff yet after 30s; run the pipeline again`);
-      throw new Error(
-        `MR !${iid} still shows ${state.sha.slice(0, 7)} and not this pipeline's commit ${ours.slice(0, 7)} after 30s; run the pipeline again`,
-      );
-    },
-  }));
+        if (!state?.diff_refs?.base_sha) throw new Error(`MR !${iid} has no diff yet after 30s; run the pipeline again`);
+        throw new Error(
+          `MR !${iid} still shows ${state.sha.slice(0, 7)} and not this pipeline's commit ${ours.slice(0, 7)} after 30s; run the pipeline again`,
+        );
+      },
+    };
+  });
 }
 
 export interface Targets {

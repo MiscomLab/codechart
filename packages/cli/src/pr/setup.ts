@@ -95,12 +95,10 @@ const GITHUB_NOTES = [
   'Pull requests from forks are skipped: their token is read-only.',
 ];
 
-function gitlabNotes(r: Remote, branch: boolean): string[] {
+function gitlabNotes(r: Remote): string[] {
   const base = `https://${r.server}${r.port ? `:${r.port}` : ''}`;
   return [
-    branch
-      ? 'Your CI turns merge request pipelines off, so it runs in branch pipelines of branches with an open merge request, for those whose description has a codechart map section. Opening a merge request starts no pipeline: the map is drawn on its next push.'
-      : 'Runs in merge request pipelines whose description has a codechart map section; others are left alone.',
+    'Runs in merge request pipelines, and in branch pipelines of branches with an open merge request whose merge requests get no merge request pipeline (when your CI turns them off), for those whose description has a codechart map section; others are left alone. With merge request pipelines off, opening a merge request starts no pipeline: the map is drawn on its next push.',
     'Needs one masked CI/CD variable, CODECHART_GITLAB_TOKEN (GitLab’s job token can’t edit merge requests or upload files):',
     `  1. Create an access token with api scope, from a user with at least the Developer role: ${base}/-/user_settings/personal_access_tokens?name=codechart&scopes=api`,
     `  2. Add it under Settings > CI/CD > Variables, masked: ${base}/${r.path}/-/settings/ci_cd`,
@@ -130,92 +128,9 @@ export function buildPlan(remote: Remote, version: string, read: (file: string) 
   const existing = yaml ?? yml;
   if (existing !== undefined && /^codechart-map:/m.test(existing)) conflict(file);
   const stage = existing === undefined ? undefined : appendedStage(existing, file);
-  const plain = stage === undefined ? added : added.replace(/^codechart-map:\n/m, `codechart-map:\n  stage: ${escapeJsonControls(JSON.stringify(stage))}\n`);
-  const branch = existing !== undefined && turnsOffMrPipelines(existing);
-  const job = branch ? branchRule(plain) : plain;
+  const job = stage === undefined ? added : added.replace(/^codechart-map:\n/m, `codechart-map:\n  stage: ${escapeJsonControls(JSON.stringify(stage))}\n`);
   const content = existing === undefined ? job : `${existing.replace(/\n*$/, '\n')}\n${job}`;
-  return { remote, file, content, added: job, appended: existing !== undefined, notes: gitlabNotes(remote, branch) };
-}
-
-// The rule the template ships; setup swaps it for the branch rule when the repo turns merge request pipelines off.
-const MR_RULE = '- if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN';
-const BRANCH_RULE =
-  '- if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN';
-
-function branchRule(job: string): string {
-  if (!job.includes(MR_RULE)) throw new Error('internal: the GitLab template lost its merge request rule');
-  return job.replace(MR_RULE, BRANCH_RULE);
-}
-
-// The whole condition (or a top-level `||` part) must be this test, not a compound that contains it.
-const MR_SOURCE = /^\s*\$CI_PIPELINE_SOURCE\s*==\s*["']merge_request_event["']\s*$/;
-// A bare truthy test of the MR variable, not a comparison against another value and not a negation.
-const MR_VARIABLE = /^\s*\$(?:CI_MERGE_REQUEST_IID|CI_MERGE_REQUEST_ID)\s*$/;
-
-/** The index of the quote or slash that closes the literal at `at`, or -1 when none starts there. */
-function literalEnd(text: string, at: number): number {
-  const c = text[at]!,
-    end = c === '"' || c === "'" ? c : c === '/' && /[=!]~\s*$/.test(text.slice(0, at)) ? '/' : '';
-  if (!end) return -1;
-  for (let i = at + 1; i < text.length; i += 1) {
-    if (text[i] === '\\') i += 1;
-    else if (text[i] === end) return i;
-  }
-  // Past the end marks an unterminated literal; -1 means no literal starts here.
-  return text.length;
-}
-
-/** Split at top-level `||`, skipping strings and regexes; undefined when it cannot be read safely. */
-function scanCondition(text: string): { parts: string[]; wrapped: boolean } | undefined {
-  const parts: string[] = [];
-  let depth = 0, start = 0, openedAt = -1, wrapped = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i]!, end = literalEnd(text, i);
-    if (end === text.length) return undefined;
-    if (end >= 0) { i = end; continue; }
-    if (c === '(') { if (depth === 0) openedAt = i; depth += 1; }
-    else if (c === ')') {
-      if (--depth < 0) return undefined;
-      if (depth === 0 && i === text.length - 1 && openedAt === 0) wrapped = true;
-    } else if (c === '|' && text[i + 1] === '|' && depth === 0) {
-      parts.push(text.slice(start, i)); i += 1; start = i + 1;
-    }
-  }
-  if (depth !== 0) return undefined;
-  parts.push(text.slice(start));
-  return { parts, wrapped };
-}
-
-/** True when the condition covers every MR pipeline: the whole is the MR test, or a top-level `||` part is. */
-function coversEveryMr(condition: string): boolean {
-  const text = condition.trim(), scan = scanCondition(text);
-  if (scan?.wrapped) return coversEveryMr(text.slice(1, -1));
-  return scan && scan.parts.length > 1 ? scan.parts.some(coversEveryMr) : MR_SOURCE.test(text) || MR_VARIABLE.test(text);
-}
-
-/** True when a workflow rule can match a merge request pipeline. */
-function appliesToMr(rule: unknown): boolean {
-  if (typeof rule !== 'object' || rule === null) return false;
-  const { if: condition } = rule as { if?: unknown };
-  if (condition === undefined) return true;
-  return typeof condition === 'string' && coversEveryMr(condition);
-}
-
-/** True when GitLab's first matching workflow rule turns merge request pipelines off. */
-function turnsOffMrPipelines(file: string): boolean {
-  let rules: unknown;
-  try {
-    rules = (parse(file, { logLevel: 'error' }) as { workflow?: { rules?: unknown } } | null)?.workflow?.rules;
-  } catch {
-    return false;
-  }
-  if (!Array.isArray(rules) || rules.length === 0) return false;
-  for (const rule of rules) {
-    if (!appliesToMr(rule)) continue;
-    return (rule as { when?: unknown }).when === 'never';
-  }
-  // GitLab starts no pipeline when no rule matches.
-  return true;
+  return { remote, file, content, added: job, appended: existing !== undefined, notes: gitlabNotes(remote) };
 }
 
 /** A stage from the file's own `stages:` when it lists no `test`, the stage a job without one runs in. */

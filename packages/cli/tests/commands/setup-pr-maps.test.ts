@@ -143,200 +143,30 @@ describe('buildPlan', () => {
     );
   });
 
-  describe('the rule follows the CI file’s workflow rules', () => {
-    const MR = [{ if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN' }];
-    const BRANCH = [{ if: '($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN' }];
-    const rulesOf = (existing?: string) =>
-      (parse(buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yml' ? existing : undefined))!.added) as Record<string, { rules: unknown }>)[
-        'codechart-map'
-      ]!.rules;
-
-    it('no workflow: the merge request rule', () => {
-      expect(rulesOf('test:\n  script: [make]\n')).toEqual(MR);
-      expect(rulesOf()).toEqual(MR);
-      expect(buildPlan(gl, '9.9.9', none)!.notes[0]).toBe(
-        'Runs in merge request pipelines whose description has a codechart map section; others are left alone.',
-      );
-    });
-
-    it('merge request pipelines turned off: the branch rule', () => {
-      const off = 'workflow:\n  rules:\n    - if: \'$CI_PIPELINE_SOURCE == "merge_request_event"\'\n      when: never\n    - when: always\ntest:\n  script: [make]\n';
-      expect(rulesOf(off)).toEqual(BRANCH);
-      expect(buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yml' ? off : undefined))!.notes[0]).toBe(
-        'Your CI turns merge request pipelines off, so it runs in branch pipelines of branches with an open merge request, for those whose description has a codechart map section. Opening a merge request starts no pipeline: the map is drawn on its next push.',
-      );
-    });
-
-    it('single quotes are a merge request test too', () => {
-      expect(rulesOf("workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'\n      when: never\n")).toEqual(BRANCH);
-    });
-
-    it('a rule that applies to MR pipelines with when: always keeps the merge request rule', () => {
-      expect(rulesOf('workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      when: always\n')).toEqual(MR);
-    });
-
-    it('only an MR variable, with when: never, turns merge request pipelines off', () => {
-      expect(rulesOf('workflow:\n  rules:\n    - if: $CI_MERGE_REQUEST_IID\n      when: never\n')).toEqual(BRANCH);
-    });
-
-    it.each([
-      ['an MR iid with when: never', '- if: $CI_MERGE_REQUEST_IID\n      when: never\n    - when: always\n', BRANCH],
-      ['an MR id with when: never', '- if: $CI_MERGE_REQUEST_ID\n      when: never\n    - when: always\n', BRANCH],
-      ['an MR iid comparison does not apply', '- if: $CI_MERGE_REQUEST_IID == "1"\n      when: never\n    - when: always\n', MR],
-      ['an MR iid with when: always', '- if: $CI_MERGE_REQUEST_IID\n      when: always\n', MR],
-      ['a negated MR iid does not apply', "- if: '!$CI_MERGE_REQUEST_IID'\n      when: never\n    - when: always\n", MR],
-      ['a != source rule does not apply and no rule matches', '- if: $CI_PIPELINE_SOURCE != "merge_request_event"\n      when: always\n', BRANCH],
-      ['no spaces around ==', "- if: '$CI_PIPELINE_SOURCE==\"merge_request_event\"'\n      when: never\n    - when: always\n", BRANCH],
-    ] as [string, string, unknown][])('%s', (_name, rules, expected) => {
-      expect(rulesOf(`workflow:\n  rules:\n    ${rules}`)).toEqual(expected);
-    });
-
-    it('rules that never apply to an MR pipeline turn merge request pipelines off', () => {
-      expect(rulesOf('workflow:\n  rules:\n    - if: $CI_COMMIT_BRANCH\n')).toEqual(BRANCH);
-      // `!=` is false in an MR pipeline, so no rule matches and GitLab starts no MR pipeline.
-      expect(rulesOf('workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE != "merge_request_event"\n      when: never\n')).toEqual(BRANCH);
-    });
-
-    it('the first matching rule decides', () => {
-      expect(
-        rulesOf('workflow:\n  rules:\n    - when: always\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      when: never\n'),
-      ).toEqual(MR);
-    });
-
-    it('the switch pattern keeps merge request pipelines on', () => {
-      const switcher =
-        'workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      when: always\n    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS\n      when: never\n    - if: $CI_COMMIT_BRANCH\n      when: always\n';
-      expect(rulesOf(switcher)).toEqual(MR);
-    });
-
-    it('a compound MR condition does not decide for every MR pipeline', () => {
-      const draft = `workflow:
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TITLE =~ /^Draft:/'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
-      when: never
-    - if: '$CI_COMMIT_BRANCH'
-`;
-      expect(rulesOf(draft)).toEqual(MR);
-      expect(
-        rulesOf(`workflow:
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $X'
-      when: never
-    - when: always
-`),
-      ).toEqual(MR);
-      // The MR test second: false for MRs into other branches, so `when: always` keeps their pipelines.
-      expect(
-        rulesOf(`workflow:
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
-`),
-      ).toEqual(MR);
-    });
-
-    it('one pair of parentheses around the MR source test still decides', () => {
-      expect(
-        rulesOf(`workflow:
-  rules:
-    - if: '($CI_PIPELINE_SOURCE == "merge_request_event")'
-      when: never
-    - when: always
-`),
-      ).toEqual(BRANCH);
-    });
-
-    /** One rule with `condition` and `when`, then the `when: always` fallback every test uses. */
-    const workflowWithRule = (condition: string, when: 'never' | 'always' = 'never'): string =>
-      `workflow:\n  rules:\n    - if: '${condition.replace(/'/g, "''")}'\n      when: ${when}\n    - when: always\n`;
-
-    it.each([
-      ['1: the MR test first in a ||', '$CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG', 'never', BRANCH],
-      ['2: the MR test second in a ||', '$CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      ['3: && binds tighter than ||', '$A && $B || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      ['4: a bare MR variable in a ||', '$CI_MERGE_REQUEST_IID || $CI_COMMIT_TAG', 'never', BRANCH],
-      ['5: one outer pair wraps the ||', '($CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG)', 'never', BRANCH],
-      ['6: parentheses inside prevent a split', '($CI_PIPELINE_SOURCE == "merge_request_event" || $A) && $B', 'never', MR],
-      ['7: no part is exactly the MR test', '$CI_PIPELINE_SOURCE == "merge_request_event" && $X || $Y', 'never', MR],
-      ['8: no spaces around == and ||', '$CI_PIPELINE_SOURCE=="merge_request_event"||$CI_COMMIT_TAG', 'never', BRANCH],
-      [
-        '10: a || that applies with when: always keeps MR pipelines',
-        '$CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG',
-        'always',
-        MR,
-      ],
-      [
-        '11: a parenthesised branch condition in a ||',
-        '($CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS) || $CI_PIPELINE_SOURCE == "merge_request_event"',
-        'never',
-        BRANCH,
-      ],
-      ['12: both parts parenthesised', '($CI_COMMIT_TAG) || ($CI_PIPELINE_SOURCE == "merge_request_event")', 'never', BRANCH],
-      ['13: two outer pairs still wrap one ||', '(($CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TAG))', 'never', BRANCH],
-      ['14: a parenthesised || then another part', '($CI_PIPELINE_SOURCE == "merge_request_event" || $A) || $B', 'never', BRANCH],
-      [
-        '15: a regex before the ||',
-        '$CI_COMMIT_BRANCH =~ /^(main|dev)$/ || $CI_PIPELINE_SOURCE == "merge_request_event"',
-        'never',
-        BRANCH,
-      ],
-      ['16: a || with no MR part stays MR-only', '$CI_COMMIT_TAG || $CI_COMMIT_BRANCH', 'never', MR],
-      ['17: || inside a string does not split', '$CI_COMMIT_MESSAGE == "a || b" || $CI_COMMIT_TAG', 'never', MR],
-      ['18: parenthesised MR test && parenthesised other', '($CI_PIPELINE_SOURCE == "merge_request_event") && ($A)', 'never', MR],
-      ['19: a paren inside a regex is ignored', '$X =~ /\\(/ || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      ['20: || inside a regex does not split', '$X =~ /a|| $CI_MERGE_REQUEST_IID ||b/', 'never', MR],
-      [
-        '21: a paren inside a string is ignored',
-        '$CI_COMMIT_MESSAGE == "(" || $CI_PIPELINE_SOURCE == "merge_request_event"',
-        'never',
-        BRANCH,
-      ],
-      ['22: an escaped quote stays in the string', '$X == "a\\"b" || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      ['23: an escaped slash stays in the regex', '$X =~ /(a\\/b)/ || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      ['24: an escaped slash hides || in the regex', '$X =~ /a\\/|| $CI_MERGE_REQUEST_IID ||b/', 'never', MR],
-      [
-        '25: a paren in a !~ regex is ignored',
-        '$X !~ /\\(/ || $CI_PIPELINE_SOURCE == "merge_request_event"',
-        'never',
-        BRANCH,
-      ],
-      ['26: || inside a !~ regex does not split', '$X !~ /a|| $CI_MERGE_REQUEST_IID ||b/', 'never', MR],
-      ['27: a single-quoted string hides ||', "$X == 'a || $CI_MERGE_REQUEST_IID || b'", 'never', MR],
-      ['28: no space between !~ and the regex', '$X !~/\\(/ || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      [
-        '29: single-quoted MR source test in a ||',
-        "$CI_PIPELINE_SOURCE == 'merge_request_event' || $CI_COMMIT_TAG",
-        'never',
-        BRANCH,
-      ],
-      [
-        '30: a compound after the MR part does not matter',
-        '$CI_PIPELINE_SOURCE == "merge_request_event" || $X && $Y',
-        'never',
-        BRANCH,
-      ],
-      ['31: regex flags after the regex', '$X =~ /(a)/i || $CI_PIPELINE_SOURCE == "merge_request_event"', 'never', BRANCH],
-      ['32: an unterminated string falls back', '$CI_PIPELINE_SOURCE == "merge_request_event" || $X == "abc', 'never', MR],
-    ] as [string, string, 'never' | 'always', unknown][])('%s', (_name, condition, when, expected) => {
-      expect(rulesOf(workflowWithRule(condition, when))).toEqual(expected);
-    });
-
-    it('an empty rule list changes nothing', () => {
-      expect(rulesOf('workflow:\n  rules: []\n')).toEqual(MR);
-    });
-
-    it('invalid YAML is not a reason to change the rule', () => {
-      expect(rulesOf('unclosed: [\n')).toEqual(MR);
-    });
+  it('GitLab: one note covers both pipeline kinds', () => {
+    expect(buildPlan(gl, '9.9.9', none)!.notes[0]).toBe(
+      'Runs in merge request pipelines, and in branch pipelines of branches with an open merge request whose merge requests get no merge request pipeline (when your CI turns them off), for those whose description has a codechart map section; others are left alone. With merge request pipelines off, opening a merge request starts no pipeline: the map is drawn on its next push.',
+    );
   });
 
-  it('the shipped GitLab template parses and carries exactly the merge request rule', () => {
+  it('GitLab: the workflow rules no longer change the job', () => {
+    const job = buildPlan(gl, '9.9.9', none)!.added;
+    const workflows = [
+      "workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n      when: never\n    - when: always\n",
+      'workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      when: always\n    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS\n      when: never\n    - if: $CI_COMMIT_BRANCH\n      when: always\n',
+      "workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\" && $CI_MERGE_REQUEST_TITLE !~ /^Draft:/'\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n      when: never\n    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'\n      when: never\n    - if: '$CI_COMMIT_BRANCH'\n",
+    ];
+    for (const wf of workflows) {
+      expect(buildPlan(gl, '9.9.9', (f) => (f === '.gitlab-ci.yml' ? wf + 'test:\n  script: [make]\n' : undefined))!.added).toBe(job);
+    }
+  });
+
+  it('the shipped GitLab template parses and carries both rules', () => {
     const template = (parse(readFileSync('packages/cli/templates/gitlab-ci.yml', 'utf8')) as Record<string, { rules: unknown }>)['codechart-map']!;
-    expect(template.rules).toEqual([{ if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN' }]);
+    expect(template.rules).toEqual([
+      { if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN' },
+      { if: '($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN' },
+    ]);
   });
 });
 
@@ -603,13 +433,10 @@ describe('codechart setup-pr-maps', () => {
     expect(() => git(remote, 'show', `${SETUP_BRANCH}:.gitlab-ci.yml`)).toThrow();
   });
 
-  it('--pr names the merge request CI file and the branch rule it appends', async () => {
+  it('--pr names the CI file and stage it actually appends', async () => {
     const remote = join(sb.tmp, 'remote.git');
     git(sb.tmp, 'init', '-q', '--bare', '-b', 'main', remote);
-    writeFileSync(
-      join(sb.repo, '.gitlab-ci.yml'),
-      'workflow:\n  rules:\n    - if: \'$CI_PIPELINE_SOURCE == "merge_request_event"\'\n      when: never\n    - when: always\ntest:\n  script: [make]\n',
-    );
+    writeFileSync(join(sb.repo, '.gitlab-ci.yml'), 'stages: [build]\nb:\n  stage: build\n  script: [make]\n');
     git(sb.repo, 'add', '.gitlab-ci.yml');
     git(sb.repo, 'commit', '-q', '-m', 'ci');
     git(sb.repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
@@ -618,11 +445,8 @@ describe('codechart setup-pr-maps', () => {
     const r = await run(['--pr', '--yes', '--host', 'gitlab'], { tool: () => 'https://gitlab.example.com/g/r/-/merge_requests/3' });
     expect(r.out).toContain("codechart: the default branch's CI file differs from the preview; the request adds this job to .gitlab-ci.yml:");
     const corrected = r.out.slice(r.out.indexOf('differs from the preview'));
-    expect(corrected).toContain(
-      '        - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web") && $CI_OPEN_MERGE_REQUESTS && $CODECHART_GITLAB_TOKEN',
-    );
-    expect(corrected).toContain('Your CI turns merge request pipelines off, so it runs in branch pipelines');
-    expect(corrected).not.toContain('- if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN');
+    expect(corrected).toContain('      stage: "build"');
+    expect(corrected).toContain('- if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CODECHART_GITLAB_TOKEN');
     expect(r.out.indexOf('differs from the preview')).toBeLessThan(r.out.indexOf('codechart: opened'));
   });
 
@@ -636,25 +460,6 @@ describe('codechart setup-pr-maps', () => {
     expect(r.out).not.toContain('differs from the preview');
   });
 
-  it('--pr prints the file and rule it actually pushes when they differ from the preview', async () => {
-    const remote = join(sb.tmp, 'remote.git');
-    git(sb.tmp, 'init', '-q', '--bare', '-b', 'main', remote);
-    writeFileSync(
-      join(sb.repo, '.gitlab-ci.yaml'),
-      'workflow:\n  rules:\n    - if: \'$CI_PIPELINE_SOURCE == "merge_request_event"\'\n      when: never\n    - when: always\ntest:\n  script: [make]\n',
-    );
-    git(sb.repo, 'add', '.gitlab-ci.yaml');
-    git(sb.repo, 'commit', '-q', '-m', 'ci');
-    git(sb.repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
-    git(sb.repo, 'remote', 'set-url', 'origin', 'git@gitlab.example.com:g/r.git');
-    git(sb.repo, 'config', `url.${remote}.insteadOf`, 'git@gitlab.example.com:g/r.git');
-    const r = await run(['--pr', '--yes', '--host', 'gitlab'], { tool: () => 'https://gitlab.example.com/g/r/-/merge_requests/3' });
-    expect(r.out).toContain('.gitlab-ci.yaml');
-    expect(r.out).toContain('Your CI turns merge request pipelines off, so it runs in branch pipelines');
-    expect(r.out.indexOf('.gitlab-ci.yaml')).toBeLessThan(r.out.indexOf('codechart: opened'));
-    const ci = git(remote, 'show', `${SETUP_BRANCH}:.gitlab-ci.yaml`);
-    expect(ci).toContain('- if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web")');
-  });
 });
 
 describe('the tool that runs gh/glab', () => {

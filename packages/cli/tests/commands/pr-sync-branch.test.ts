@@ -40,6 +40,10 @@ interface FakeOptions {
   branch?: string | string[];
   /** HTTP status for the branches API. */
   branchStatus?: number;
+  /** MR iid -> pipelines answer (default []), or a function returning the next answer. */
+  pipelines?: Record<string, unknown | (() => unknown)>;
+  /** MR iid -> HTTP status for its pipelines GET. */
+  pipelineStatus?: Record<string, number>;
 }
 
 /** A GitLab API fake: GET answers per MR iid (the last repeats), uploads in order, and PUT bodies recorded. */
@@ -62,6 +66,13 @@ function fakeGitlab(answers: Record<string, Mr[]>, opts: FakeOptions = {}) {
       const id = Array.isArray(opts.branch) ? opts.branch[Math.min(branchRead++, opts.branch.length - 1)] : opts.branch;
       return new Response(JSON.stringify({ commit: { id: id ?? '' } }), { status: 200 });
     }
+    if (/\/merge_requests\/(\d+)\/pipelines/.test(url)) {
+      const iid = /merge_requests\/(\d+)\/pipelines/.exec(url)![1]!;
+      const status = opts.pipelineStatus?.[iid];
+      if (status !== undefined) return new Response('boom', { status });
+      const answer = opts.pipelines?.[iid] ?? [];
+      return new Response(JSON.stringify(typeof answer === 'function' ? answer() : answer), { status: 200 });
+    }
     const iid = /merge_requests\/(\d+)$/.exec(url)![1]!;
     if (method === 'PUT') {
       const status = opts.putStatus?.[iid];
@@ -79,6 +90,8 @@ function fakeGitlab(answers: Record<string, Mr[]>, opts: FakeOptions = {}) {
   return { f, calls, puts };
 }
 
+const created = '2026-12-02T11:25:00.000Z';
+
 const envFor = (sha: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
   GITLAB_CI: 'true',
   CI_PIPELINE_SOURCE: 'push',
@@ -88,6 +101,7 @@ const envFor = (sha: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv =
   CODECHART_GITLAB_TOKEN: 'tok',
   CI_COMMIT_SHA: sha,
   CI_COMMIT_REF_NAME: 'main',
+  CI_PIPELINE_CREATED_AT: created,
   ...extra,
 });
 
@@ -98,8 +112,10 @@ const ready = (sha: string, base = 'b'): Mr => ({ sha, diff_refs: { base_sha: ba
 /** MR answers default to a description with a codechart map; pass `description` to test a map-free MR. */
 const mapSection = prBlock(spec('src/inv.ts'), undefined, 'old.svg');
 
-const mrGets = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && c.url.includes('/merge_requests/'));
+const mrGets = (calls: Call[]) =>
+  calls.filter((c) => c.method === 'GET' && c.url.includes('/merge_requests/') && !c.url.includes('/pipelines'));
 const branchGets = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && c.url.includes('/repository/branches/'));
+const pipelineGets = (calls: Call[]) => calls.filter((c) => c.method === 'GET' && c.url.includes('/pipelines'));
 
 // A failed assertion must not leave exit code 1 for the tests after it.
 afterEach(() => {
@@ -129,7 +145,12 @@ describe('gitlabBranchTargets', () => {
     const review = (await target!.resolve()) as Review;
     expect('skip' in review).toBe(false);
     expect([review.name, review.base, review.head]).toEqual(['MR !7', 'b7', c1]);
-    expect(`${calls[0]!.method} ${calls[0]!.url} ${calls[0]!.token}`).toBe('GET https://gl.example/api/v4/projects/42/merge_requests/7 tok');
+    expect(`${pipelineGets(calls)[0]!.method} ${pipelineGets(calls)[0]!.url} ${pipelineGets(calls)[0]!.token}`).toBe(
+      'GET https://gl.example/api/v4/projects/42/merge_requests/7/pipelines?per_page=100 tok',
+    );
+    expect(`${mrGets(calls)[0]!.method} ${mrGets(calls)[0]!.url} ${mrGets(calls)[0]!.token}`).toBe(
+      'GET https://gl.example/api/v4/projects/42/merge_requests/7 tok',
+    );
   });
 
   it('keeps every open MR, in the order GitLab lists them', async () => {
@@ -199,7 +220,14 @@ describe('gitlabBranchTargets', () => {
     expect(gitlabBranchTargets(envFor(c1, { CI_OPEN_MERGE_REQUESTS: 'other/r!3', CODECHART_GITLAB_TOKEN: '' }), sb.repo, f)).toEqual([]);
   });
 
-  it.each(['CI_API_V4_URL', 'CI_PROJECT_ID', 'CODECHART_GITLAB_TOKEN', 'CI_COMMIT_SHA', 'CI_COMMIT_REF_NAME'])('needs %s to resolve an open MR', (name) => {
+  it.each([
+    'CI_API_V4_URL',
+    'CI_PROJECT_ID',
+    'CODECHART_GITLAB_TOKEN',
+    'CI_COMMIT_SHA',
+    'CI_COMMIT_REF_NAME',
+    'CI_PIPELINE_CREATED_AT',
+  ])('needs %s to resolve an open MR', (name) => {
     const env = { ...envFor(c1, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }), [name]: undefined };
     expect(() => gitlabBranchTargets(env, sb.repo)).toThrow(`${name} is not set`);
   });
@@ -222,6 +250,13 @@ describe('gitlabBranchTargets', () => {
     const review = (await result.targets[0]!.resolve()) as Review;
     expect([review.base, review.head]).toEqual(['b1', c1]);
     expect(calls).toEqual([]);
+  });
+
+  it('a merge request pipeline checks no MR pipelines', async () => {
+    const { f, calls } = fakeGitlab({ 7: [ready(c1)] });
+    const result = targetsFromEnv(envFor(c1, { CI_MERGE_REQUEST_IID: '7', CI_MERGE_REQUEST_DIFF_BASE_SHA: 'b1' }), sb.repo, f, noWait);
+    await result.targets[0]!.resolve();
+    expect(pipelineGets(calls)).toEqual([]);
   });
 
   it('an MR behind this commit is read again until GitLab catches up', async () => {
@@ -315,7 +350,8 @@ describe('gitlabBranchTargets', () => {
     const { f, calls } = fakeGitlab({ 7: [ready(c1)] }, { getStatus: { 7: 500 } });
     const [target] = gitlabBranchTargets(envFor(c1, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }), sb.repo, f, async (ms) => void waits.push(ms));
     await expect(target!.resolve()).rejects.toThrow('reading the MR failed: HTTP 500 boom');
-    expect(calls).toHaveLength(1);
+    expect(pipelineGets(calls)).toHaveLength(1);
+    expect(mrGets(calls)).toHaveLength(1);
     expect(waits).toEqual([]);
   });
 
@@ -474,6 +510,7 @@ describe('syncReview in a GitLab branch pipeline', () => {
     expect(r.out).toBe('codechart: MR !7 has no codechart map in its description; nothing to do\n');
     expect(r.err).toBe('');
     expect(r.code).toBeUndefined();
+    expect(pipelineGets(calls)).toHaveLength(1);
     expect(mrGets(calls)).toHaveLength(1);
     expect(branchGets(calls)).toEqual([]);
     expect(waits).toEqual([]);
@@ -525,6 +562,154 @@ describe('syncReview in a GitLab branch pipeline', () => {
     expect(r.code).toBeUndefined();
     expect(calls.some((c) => c.url.endsWith('/uploads'))).toBe(false);
     expect(puts).toEqual({});
+  });
+
+  it('leaves an MR that gets an MR pipeline for this push to it', async () => {
+    const waits: number[] = [];
+    const { f, calls } = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [{ ref: 'refs/merge-requests/7/head', sha: head, created_at: created }] } },
+    );
+    const r = await cli(f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }), async (ms) => void waits.push(ms));
+    expect(r.out).toBe('codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\n');
+    expect(r.err).toBe('');
+    expect(r.code).toBeUndefined();
+    expect(pipelineGets(calls)).toHaveLength(1);
+    expect(mrGets(calls)).toEqual([]);
+    expect(branchGets(calls)).toEqual([]);
+    expect(waits).toEqual([]);
+    expect(calls.some((c) => c.url.endsWith('/uploads') || c.method === 'PUT')).toBe(false);
+  });
+
+  it.each(['merge', 'train'])('a /%s pipeline created just after this one counts', async (kind) => {
+    const at = new Date(Date.parse(created) + 1000).toISOString();
+    const { f, calls } = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [{ ref: `refs/merge-requests/7/${kind}`, sha: 'other', created_at: at }] } },
+    );
+    const r = await cli(f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }));
+    expect(r.out).toBe('codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\n');
+    expect(mrGets(calls)).toEqual([]);
+  });
+
+  it('a merge pipeline needs to be within two minutes of this pipeline', async () => {
+    const at = (ms: number) => new Date(Date.parse(created) + ms).toISOString();
+    const near = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [{ ref: 'refs/merge-requests/7/merge', sha: 'x', created_at: at(-60_000) }] } },
+    );
+    expect(await sync(near.f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe(
+      'codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\n',
+    );
+    const old = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [{ ref: 'refs/merge-requests/7/merge', sha: 'x', created_at: at(-600_000) }] } },
+    );
+    expect(await sync(old.f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+  });
+
+  it.each(['feature/merge', 'release/train'])('a branch named %s is not an MR pipeline', async (ref) => {
+    const { f, calls } = fakeGitlab({ 7: mrs()[7] }, { pipelines: { 7: [{ ref, sha: head, created_at: created }] } });
+    expect(await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+  });
+
+  it.each([
+    [120_000, 'codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\n'],
+    [119_000, 'codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\n'],
+    [121_000, 'codechart: updated the map in MR !7\n'],
+  ])('a /merge pipeline %i ms before this pipeline', async (ms, expected) => {
+    const at = new Date(Date.parse(created) - ms).toISOString();
+    const { f } = fakeGitlab({ 7: mrs()[7] }, { pipelines: { 7: [{ ref: 'refs/merge-requests/7/merge', sha: 'x', created_at: at }] } });
+    expect(await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe(expected);
+  });
+
+  it('an MR pipeline for an earlier sha does not count', async () => {
+    const { f } = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [{ ref: 'refs/merge-requests/7/head', sha: early, created_at: created }] } },
+    );
+    expect(await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+  });
+
+  it('branch pipelines for this push do not count as MR pipelines', async () => {
+    const { f, calls } = fakeGitlab(
+      { 7: mrs()[7] },
+      {
+        pipelines: {
+          7: [
+            { ref: 'feat/discounts', sha: head, created_at: created },
+            { ref: 'feat/discounts', sha: early, created_at: created },
+          ],
+        },
+      },
+    );
+    expect(await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('another MR number in the ref does not count', async () => {
+    const { f } = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [{ ref: 'refs/merge-requests/70/head', sha: head, created_at: created }] } },
+    );
+    expect(await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+  });
+
+  it('updates the MRs that get no MR pipeline and leaves the others', async () => {
+    const { f, puts } = fakeGitlab(mrs(), {
+      pipelines: { 7: [{ ref: 'refs/merge-requests/7/head', sha: head, created_at: created }] },
+      uploads: ['/uploads/b/map.svg'],
+    });
+    expect(await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7,g/r!9' })).toBe(
+      'codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\ncodechart: updated the map in MR !9\n',
+    );
+    expect(Object.keys(puts)).toEqual(['9']);
+  });
+
+  it('a failed pipelines read is a per-MR failure', async () => {
+    const { f } = fakeGitlab({ 7: mrs()[7] }, { pipelineStatus: { 7: 403 } });
+    const r = await cli(f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }));
+    expect(r.err).toBe('codechart: MR !7: reading the MR pipelines failed: HTTP 403 boom\ncodechart: 1 of 1 merge requests failed\n');
+    expect(r.code).toBe(1);
+  });
+
+  it('fails on a non-array pipelines answer and ignores partial items', async () => {
+    const bad = fakeGitlab({ 7: mrs()[7] }, { pipelines: { 7: {} } });
+    const failed = await cli(bad.f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }));
+    expect(failed.err).toBe(
+      'codechart: MR !7: reading the MR pipelines failed: unexpected answer\ncodechart: 1 of 1 merge requests failed\n',
+    );
+    const partial = fakeGitlab(
+      { 7: mrs()[7] },
+      { pipelines: { 7: [null, 'x', { ref: 'refs/merge-requests/7/head' }, { sha: head }, { ref: 3, sha: head, created_at: created }, { ref: 'refs/merge-requests/7/head', sha: head }] } },
+    );
+    expect(await sync(partial.f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+    const empty = fakeGitlab({ 7: mrs()[7] }, { pipelines: { 7: [] } });
+    expect(await sync(empty.f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' })).toBe('codechart: updated the map in MR !7\n');
+  });
+
+  it('asks for the MR pipelines with the token', async () => {
+    const { f, calls } = fakeGitlab({ 7: mrs()[7] });
+    await sync(f, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' });
+    expect(pipelineGets(calls).map((c) => `${c.url} ${c.token}`)).toEqual([
+      'https://gl.example/api/v4/projects/42/merge_requests/7/pipelines?per_page=100 tok',
+    ]);
+  });
+
+  it('checks the pipelines again after waiting', async () => {
+    const waits: number[] = [];
+    let reads = 0;
+    const headPipeline = { ref: 'refs/merge-requests/7/head', sha: head, created_at: created };
+    const { f, calls } = fakeGitlab(
+      { 7: [{ description: bodyA, sha: early, diff_refs: { base_sha: 'b', head_sha: early } }] },
+      { branch: head, pipelines: { 7: () => (reads++ === 0 ? [] : [headPipeline]) } },
+    );
+    const r = await cli(f, envFor(head, { CI_OPEN_MERGE_REQUESTS: 'g/r!7' }), async (ms) => void waits.push(ms));
+    expect(r.out).toBe('codechart: MR !7 gets a merge request pipeline for this push, which draws its map; nothing to do\n');
+    expect(waits).toEqual([5000]);
+    expect(pipelineGets(calls)).toHaveLength(2);
+    expect(mrGets(calls)).toHaveLength(1);
   });
 
   it('says there is nothing to do when no open MR is ours', async () => {
