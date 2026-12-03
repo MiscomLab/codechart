@@ -2,7 +2,9 @@
 
 What's new in each codechart release. Update with `codechart update`; the [releases page](https://github.com/MiscomLab/codechart/releases) has the same notes.
 
-## 1.4.0 (2026-12-02)
+## 1.4.1 (2026-12-03)
+
+1.4.0 was tagged but never published; this release has its changes.
 
 ### New
 

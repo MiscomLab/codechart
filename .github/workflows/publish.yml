@@ -22,12 +22,18 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # The Python oracle tests run CPython 3.13 itself; CODECHART_TEST_PYTHON picks this interpreter on every OS.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
       - run: test "v$(node -p "require('./packages/cli/package.json').version")" = "$GITHUB_REF_NAME"
       - run: node scripts/release-notes.mjs "${GITHUB_REF_NAME#v}" > /dev/null
       - run: node scripts/check-core-version.mjs
       - run: npm install -g npm@11.21.1
       - run: npm ci --ignore-scripts
       - run: npm test
+        env:
+          CODECHART_TEST_PYTHON: python
       - run: npm run build
       - run: node scripts/check-pack.mjs
       # Stage-only trusted publisher: the release waits for a maintainer's 2FA approval on npmjs.com.
