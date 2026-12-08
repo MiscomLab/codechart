@@ -41,7 +41,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "elkjs": "0.12.1",
+    "elkjs": "0.12.2",
     "picomatch": "4.0.7",
     "web-tree-sitter": "0.27.2",
     "yaml": "2.9.1",
