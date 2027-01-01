@@ -2,6 +2,12 @@
 
 What's new in each codechart release. Update with `codechart update`; the [releases page](https://github.com/MiscomLab/codechart/releases) has the same notes.
 
+## Unreleased
+
+### Changed
+
+- `@codechart/core` 0.10.2, which updates elkjs to 0.12.2 and web-tree-sitter to 0.27.3.
+
 ## 1.4.1 (2026-12-03)
 
 1.4.0 was tagged but never published; this release has its changes.
