@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { parseConfigFile } from '@codechart/core';
 import { markdownBlock } from '../../src/render/markdown.js';
@@ -13,7 +13,8 @@ import { validateBusinessSpec, type ChangeSpec } from '@codechart/core';
 import { validateSpec, type Spec } from '@codechart/core';
 import { business } from '../../../../tests/fixtures/business.js';
 
-const RUNS = { numRuns: 150, interruptAfterTimeLimit: 20_000, markInterruptAsFailure: true };
+const LIMIT = fc.interruptAfterTimeLimit(20_000, { failOnInterrupt: true });
+const RUNS = { numRuns: 150, plugins: [LIMIT] };
 const NASTY = [
   '</script>', '<script>alert(1)</script>', '"><img src=x onerror=1>', '```', '````text', '\u001b[2J', '\u001b]8;;http://x\u0007',
   '\u009b2J', '‮', ' ', '\u0000', '\n', '\r\n', '&amp;', "'", '<!--', '-->', '$(x)', '[a](javascript:1)',
@@ -27,8 +28,8 @@ const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
 const BIDI = /[​‌‎‏‪-‮⁠-⁩﻿]/;
 
 describe('escapers (property)', () => {
-  it('esc leaves no raw HTML metacharacters or invisibles', () => {
-    fc.assert(
+  it('esc leaves no raw HTML metacharacters or invisibles', async () => {
+    await fc.assert(
       fc.property(text, (s) => {
         const out = esc(s);
         expect(out).not.toMatch(/[<>"']/);
@@ -39,24 +40,24 @@ describe('escapers (property)', () => {
     );
   });
 
-  it('flat has no control or invisible chars', () => {
-    fc.assert(fc.property(text, (s) => {
+  it('flat has no control or invisible chars', async () => {
+    await fc.assert(fc.property(text, (s) => {
       const out = flat(s);
       expect(out).not.toMatch(CONTROL);
       expect(out).not.toMatch(BIDI);
     }), RUNS);
   });
 
-  it('sanitizeText keeps only \\n and \\t as controls', () => {
-    fc.assert(fc.property(text, (s) => {
+  it('sanitizeText keeps only \\n and \\t as controls', async () => {
+    await fc.assert(fc.property(text, (s) => {
       const out = sanitizeText(s);
       expect(out.replace(/[\n\t]/g, '')).not.toMatch(CONTROL);
       expect(out).not.toMatch(BIDI);
     }), RUNS);
   });
 
-  it('flow --md title stays inside the fence, header constant', () => {
-    fc.assert(fc.property(text, text, (title, tree) => {
+  it('flow --md title stays inside the fence, header constant', async () => {
+    await fc.assert(fc.property(text, text, (title, tree) => {
       const out = flowMarkdown(title, `${tree}\n\`\`\`\``, { width: 80 });
       const [header, fence] = out.split('\n');
       expect(header).toBe(`**Flow** _(${FLOW_KEY})_`);
@@ -65,8 +66,8 @@ describe('escapers (property)', () => {
     }), RUNS);
   });
 
-  it('markdown fence cannot be closed from inside the body', () => {
-    fc.assert(fc.property(text, (body) => {
+  it('markdown fence cannot be closed from inside the body', async () => {
+    await fc.assert(fc.property(text, (body) => {
       const out = markdownBlock('h', body, undefined);
       const [, fence] = /^h\n(`+)text\n/.exec(out) ?? [];
       expect(fence).toBeDefined();
@@ -98,19 +99,19 @@ describe('renderers on hostile labels (property)', () => {
         expect(html.match(/<script/gi)?.length).toBe(baseline.opens);
         expect(html.match(/<\/script>/gi)?.length).toBe(baseline.closes);
       }),
-      { numRuns: 40, interruptAfterTimeLimit: 20_000, markInterruptAsFailure: true },
+      { numRuns: 40, plugins: [LIMIT] },
     );
   }, 30_000);
 });
 
 describe('business page on hostile words (property)', () => {
-  it('keeps the same script tags and has no control or invisible characters', () => {
+  it('keeps the same script tags and has no control or invisible characters', async () => {
     const base = validateBusinessSpec(business());
     if (!base.ok) throw new Error('baseline invalid');
     const meta = { generatedAt: new Date(0), repo: 'r' };
     const baseline = businessPage(base.spec, meta);
     const tags = (h: string) => [h.match(/<script/gi)?.length, h.match(/<\/script>/gi)?.length];
-    fc.assert(fc.property(text, (t) => {
+    await fc.assert(fc.property(text, (t) => {
       const s = base.spec as ChangeSpec;
       const hostile = { ...s, title: t, summary: t, journeys: [{ ...s.journeys[0]!, name: t, who: t, now: [{ text: t }], after: [{ text: t, change: 'new' as const }] }], rules: [{ ...s.rules[0]!, name: t, before: t, after: t, exceptions: [t] }], data: [{ ...s.data[0]!, name: t, what: t, why: t }], questions: [{ ...s.questions[0]!, about: 'R1', text: t }] };
       const html = businessPage(hostile, meta);
@@ -118,7 +119,7 @@ describe('business page on hostile words (property)', () => {
       const body = html.slice(html.indexOf('<body'), html.indexOf('<script type="application/json"'));
       expect(body).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
       expect(body).not.toMatch(BIDI);
-    }), { numRuns: 60, interruptAfterTimeLimit: 20_000, markInterruptAsFailure: true });
+    }), { numRuns: 60, plugins: [LIMIT] });
   });
 });
 
@@ -132,30 +133,30 @@ describe('validators (property)', () => {
     ),
   })).v;
 
-  it('validateSpec never throws on arbitrary input', () => {
-    fc.assert(fc.property(json, (v) => {
+  it('validateSpec never throws on arbitrary input', async () => {
+    await fc.assert(fc.property(json, (v) => {
       const r = validateSpec(v);
       expect(typeof r.ok).toBe('boolean');
       if (!r.ok) expect(r.errors.length).toBeGreaterThan(0);
     }), RUNS);
   });
 
-  it('validateSpec with diagram:flow never throws', () => {
-    fc.assert(fc.property(json, (v) => {
+  it('validateSpec with diagram:flow never throws', async () => {
+    await fc.assert(fc.property(json, (v) => {
       const input = typeof v === 'object' && v !== null && !Array.isArray(v) ? { ...v, diagram: 'flow' } : { diagram: 'flow' };
       expect(typeof validateSpec(input).ok).toBe('boolean');
     }), RUNS);
   });
 
-  it('validateSpec on near-valid specs with hostile strings never throws', () => {
-    fc.assert(fc.property(text, text, (label, title) => {
+  it('validateSpec on near-valid specs with hostile strings never throws', async () => {
+    await fc.assert(fc.property(text, text, (label, title) => {
       const r = validateSpec({ title, kind: 'plan', nodes: [node('a', label), node('b', 'b')], edges: [{ from: 'a', to: 'b', label }] });
       expect(typeof r.ok).toBe('boolean');
     }), RUNS);
   });
 
-  it('flow specs with hostile labels and match, no types, never throw; accepted match is one visible line', () => {
-    fc.assert(fc.property(text, text, (label, match) => {
+  it('flow specs with hostile labels and match, no types, never throw; accepted match is one visible line', async () => {
+    await fc.assert(fc.property(text, text, (label, match) => {
       const r = validateSpec({
         kind: 'summary', title: 't', start: 'a',
         steps: [{ id: 'a', label, status: 'new', source: 'a.ts', match }, { id: 'b', label: 'b', status: 'new', source: 'a.ts:1' }],
@@ -171,8 +172,8 @@ describe('validators (property)', () => {
     }), RUNS);
   });
 
-  it('explain specs with hostile flows never throw; an accepted step box and flow id are visible text', () => {
-    fc.assert(fc.property(text, text, text, (id, box, label) => {
+  it('explain specs with hostile flows never throw; an accepted step box and flow id are visible text', async () => {
+    await fc.assert(fc.property(text, text, text, (id, box, label) => {
       const r = validateSpec({
         title: 't', kind: 'explain', nodes: [{ id: 'a', label: 'a', kind: 'other', status: 'outside', layer: 'l' }], edges: [],
         flows: [{ id, title: label, start: 's', steps: [{ id: 's', label, status: 'existing', source: 'a.ts:1', box }], links: [] }],
@@ -185,8 +186,8 @@ describe('validators (property)', () => {
     }), RUNS);
   });
 
-  it('parseConfigFile never throws on arbitrary input', () => {
-    fc.assert(fc.property(json, (v) => {
+  it('parseConfigFile never throws on arbitrary input', async () => {
+    await fc.assert(fc.property(json, (v) => {
       expect(typeof parseConfigFile(v).ok).toBe('boolean');
     }), RUNS);
   });
@@ -197,8 +198,8 @@ describe('validators (property)', () => {
     fc.nat({ max: 40 }).map((n) => '*?'.repeat(n)),
   );
 
-  it('parseConfigFile with schema-shaped rules and hostile globs/when returns fast without throwing', () => {
-    fc.assert(fc.property(fc.array(globPart, { minLength: 1, maxLength: 4 }), text, (paths, when) => {
+  it('parseConfigFile with schema-shaped rules and hostile globs/when returns fast without throwing', async () => {
+    await fc.assert(fc.property(fc.array(globPart, { minLength: 1, maxLength: 4 }), text, (paths, when) => {
       const t = Date.now();
       expect(typeof parseConfigFile({ rules: [{ name: 'r', paths }] }).ok).toBe('boolean');
       expect(typeof parseConfigFile({ rules: [{ name: 'r', when }] }).ok).toBe('boolean');
@@ -206,8 +207,8 @@ describe('validators (property)', () => {
     }), RUNS);
   });
 
-  it('accepted globs contain no braces or extglob groups', () => {
-    fc.assert(fc.property(globPart, (g) => {
+  it('accepted globs contain no braces or extglob groups', async () => {
+    await fc.assert(fc.property(globPart, (g) => {
       const r = parseConfigFile({ rules: [{ name: 'r', paths: [g] }] });
       if (r.ok) expect(g.replace(/\\./g, '')).not.toMatch(/[{(]/);
     }), RUNS);

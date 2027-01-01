@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Language, Parser, Query, type Node } from 'web-tree-sitter';
 import { parseCode } from '../../src/code/parse.js';

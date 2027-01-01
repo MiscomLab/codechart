@@ -4,17 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openCodeIndex } from '../../src/code/code-index.js';
-import { parseCode, type ParsedFile } from '../../src/code/parse.js';
-import { linkCode } from '../../src/code/resolve/link.js';
-import { createResolver } from '../../src/code/resolve/resolver.js';
+import { link } from './python-helpers.js';
 
 /** Greptile's second review of PR #94; each expected value was checked with `python3 -I` (3.14), quoted next to the case. */
-
-async function link(tree: Record<string, string>): Promise<Map<string, ParsedFile>> {
-  const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((f): f is ParsedFile => !!f);
-  const linked = linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path]));
-  return new Map(linked.map((f) => [f.file.path, f]));
-}
 
 describe('relative imports through a namespace package', () => {
   // sys.path [repo]: `import acme.sub.main` -> f() == 'sibling'; with acme/ itself on sys.path it raises, so the
