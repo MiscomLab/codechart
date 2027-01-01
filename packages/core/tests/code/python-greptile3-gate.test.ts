@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseCode, type ParsedFile } from '../../src/code/parse.js';
-import { linkCode } from '../../src/code/resolve/link.js';
-import { createResolver } from '../../src/code/resolve/resolver.js';
+import type { ParsedFile } from '../../src/code/parse.js';
+import { link, outcome } from './python-helpers.js';
 
 /**
  * Gate 1 scenarios for Greptile's P2 on d55db9b (`import test` with no repo `test`). The fix must narrow the `test`
@@ -9,13 +8,6 @@ import { createResolver } from '../../src/code/resolve/resolver.js';
  * `python3 -I` (3.14) run or the repo's existing rule for a name found elsewhere in the repo.
  */
 
-async function link(tree: Record<string, string>): Promise<Map<string, ParsedFile>> {
-  const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((f): f is ParsedFile => !!f);
-  const linked = linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path]));
-  return new Map(linked.map((f) => [f.file.path, f]));
-}
-
-const outcome = (files: Map<string, ParsedFile>, path: string) => files.get(path)!.imports.map((i) => [i.spec, i.status, i.resolved]);
 const callsOf = (files: Map<string, ParsedFile>, path: string) => files.get(path)!.calls.map((c) => [c.name, c.evidence, c.to]);
 
 describe('`test` and the repo', () => {

@@ -1,20 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { parseCode, type ParsedFile } from '../../src/code/parse.js';
-import { linkCode } from '../../src/code/resolve/link.js';
-import { createResolver } from '../../src/code/resolve/resolver.js';
+import { link, outcome } from './python-helpers.js';
 
 /**
  * Gate 2 scenarios for COD-44. Each expected value comes from a real `python3 -I` run (3.14) with the sys.path stated
  * next to the case; where the target depends on how the code is started, the only truthful answer is "not resolved".
  */
 
-async function link(tree: Record<string, string>): Promise<Map<string, ParsedFile>> {
-  const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((f): f is ParsedFile => !!f);
-  const linked = linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path]));
-  return new Map(linked.map((f) => [f.file.path, f]));
-}
-
-const outcome = (files: Map<string, ParsedFile>, path: string) => files.get(path)!.imports.map((i) => [i.spec, i.status, i.resolved]);
 const callTo = (files: Map<string, ParsedFile>, path: string, name: string) => {
   const call = files.get(path)!.calls.find((c) => c.name === name)!;
   return [call.evidence, call.to];

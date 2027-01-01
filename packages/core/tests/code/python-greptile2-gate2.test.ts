@@ -1,21 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseCode, type ParsedFile } from '../../src/code/parse.js';
-import { linkCode } from '../../src/code/resolve/link.js';
-import { createResolver } from '../../src/code/resolve/resolver.js';
+import { link, outcome } from './python-helpers.js';
 
 /**
  * Gate 2 scenarios for the relative-import rewrite (Greptile's second review of PR #94): a relative import only runs when
  * the importing file is imported under its package name, so a package chain the import system finds elsewhere proves
  * nothing. Each case quotes a `python3 -I` (3.14) run.
  */
-
-async function link(tree: Record<string, string>): Promise<Map<string, ParsedFile>> {
-  const parsed = (await Promise.all(Object.entries(tree).map(([path, text]) => parseCode(path, text)))).filter((f): f is ParsedFile => !!f);
-  const linked = linkCode(parsed, createResolver(Object.keys(tree), (path) => tree[path]));
-  return new Map(linked.map((f) => [f.file.path, f]));
-}
-
-const outcome = (files: Map<string, ParsedFile>, path: string) => files.get(path)!.imports.map((i) => [i.spec, i.status, i.resolved]);
 
 describe('the file must run under the package its folder names', () => {
   // sys.path [src, .] and [., src]: `import tools.x.main` -> ModuleNotFoundError: No module named 'tools.x'
